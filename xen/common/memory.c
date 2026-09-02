@@ -1048,7 +1048,7 @@ int xenmem_add_to_physmap(struct domain *d, struct xen_add_to_physmap *xatp,
          * has apparently been made: xenmem_add_to_physmap_one() can return an
          * error after having modified the p2m.
          */
-        ret = iommu_iotlb_flush_all(d,
+        ret = iommu_iotlb_flush_all(d, 0,
                                     IOMMU_FLUSHF_added | IOMMU_FLUSHF_modified);
         if ( unlikely(ret) && rc >= 0 )
             rc = ret;
