@@ -64,8 +64,30 @@ struct linux_efi_memreserve {
     ((EFI_MEMRESERVE_SIZE - sizeof(struct linux_efi_memreserve)) /        \
      sizeof(((const struct linux_efi_memreserve *)NULL)->entry[0]))
 
-/* ACPI 2.0 RSDP, and the Linux memreserve table above. */
-#define EFI_NR_CONFIG_TABLES    2
+/* ACPI 2.0 RSDP, the Linux memreserve table above, and SMBIOS3 if usable. */
+#define EFI_NR_CONFIG_TABLES    3
+
+static bool __init in_banks(const struct membanks *banks, paddr_t addr)
+{
+    unsigned int i;
+
+    for ( i = 0; i < banks->nr_banks; i++ )
+        if ( addr >= banks->bank[i].start &&
+             addr < banks->bank[i].start + banks->bank[i].size )
+            return true;
+
+    return false;
+}
+
+/*
+ * dom0 maps the SMBIOS3 tables on demand, like other MMIO.  An entry point
+ * in RAM lies in memory that Xen has reclaimed.
+ */
+static bool __init smbios3_usable(void)
+{
+    return efi.smbios3 != EFI_INVALID_TABLE_ADDR &&
+           !in_banks(bootinfo_get_mem(), efi.smbios3);
+}
 
 size_t __init estimate_efi_size(unsigned int mem_nr_banks)
 {
@@ -84,6 +106,8 @@ size_t __init estimate_efi_size(unsigned int mem_nr_banks)
     size += ROUNDUP(EFI_MEMRESERVE_SIZE, 8);
     /* plus 1 for new created tables */
     size += ROUNDUP(emd_size * (mem_nr_banks + acpi_mem_nr_banks + 1), 8);
+    /* plus 1 for the SMBIOS3 entry point */
+    size += ROUNDUP(emd_size, 8);
 
     return size;
 }
@@ -136,6 +160,14 @@ void __init acpi_create_efi_system_table(struct domain *d,
     efi_conf_tbl[1].VendorGuid = (EFI_GUID)LINUX_EFI_MEMRESERVE_TABLE_GUID;
     efi_conf_tbl[1].VendorTable = (VOID *)(table_addr + table_size);
 
+    if ( smbios3_usable() )
+    {
+        efi_conf_tbl[2].VendorGuid = (EFI_GUID)SMBIOS3_TABLE_GUID;
+        efi_conf_tbl[2].VendorTable = (VOID *)efi.smbios3;
+    }
+    else
+        efi_sys_tbl->NumberOfTableEntries--;
+
     xz_crc32_init();
     efi_sys_tbl->Hdr.CRC32 = xz_crc32((uint8_t *)efi_sys_tbl,
                                       efi_sys_tbl->Hdr.HeaderSize, 0);
@@ -185,6 +217,18 @@ void __init acpi_create_efi_mmap_table(struct domain *d,
                               + acpi_get_table_offset(tbl_add, TBL_MMAP);
     tbl_add[TBL_MMAP].size = sizeof(EFI_MEMORY_DESCRIPTOR)
                              * (mem->nr_banks + acpi->nr_banks + 1);
+
+    /*
+     * Linux ignores a configuration table that this map does not cover.  When
+     * an ACPI bank covers it already, a second descriptor would make Linux
+     * unmap the page in the middle of that bank.
+     */
+    if ( smbios3_usable() && !in_banks(acpi, efi.smbios3) )
+    {
+        fill_efi_memory_descriptor(++desc, EfiReservedMemoryType,
+                                   efi.smbios3 & PAGE_MASK, PAGE_SIZE);
+        tbl_add[TBL_MMAP].size += sizeof(EFI_MEMORY_DESCRIPTOR);
+    }
 }
 
 /* Create /hypervisor/uefi node for efi properties. */
