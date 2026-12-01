@@ -193,6 +193,8 @@ jobs:
           - machine: graviton4
             cases: dom0-mem-default
           - machine: graviton4
+            cases: smbios
+          - machine: graviton4
             build: arm64-debug
           - machine: graviton4
             cases: pci-passthrough
