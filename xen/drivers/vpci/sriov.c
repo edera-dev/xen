@@ -351,10 +351,6 @@ int vf_init_header(struct pci_dev *vf_pdev)
         if ( rc )
             return rc;
 
-        rc = vpci_init_capability_list(vf_pdev);
-        if ( rc )
-            return rc;
-
         /* Work out this VF's BARs first: access is granted from them below. */
         rc = vf_init_bars(vf_pdev);
         if ( rc )
