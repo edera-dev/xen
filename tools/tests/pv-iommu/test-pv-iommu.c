@@ -62,6 +62,15 @@ static unsigned long mapping[NR_GFNS];
 /* How many times the IOTLB was flushed for each dfn from DFN on. */
 static unsigned int flushes[NR_GFNS];
 
+/* The flags each dfn from DFN on was flushed with, ORed together. */
+static unsigned int flushed_flags[NR_GFNS];
+
+/*
+ * A dfn whose map also changes a present entry, as a driver's does when it
+ * coalesces a run into a superpage, or 0 for none.
+ */
+static unsigned long coalesce_dfn;
+
 /* Whether Xen preempts a map or unmap each time it checks. */
 static bool preempt;
 
@@ -131,6 +140,10 @@ int iommu_map(struct domain *d, dfn_t dfn, mfn_t mfn,
     entries.nr += page_count;
     entries.flags = flags;
 
+    *flush_flags |= IOMMU_FLUSHF_added;
+    if ( dfn == coalesce_dfn )
+        *flush_flags |= IOMMU_FLUSHF_modified;
+
     return 0;
 }
 
@@ -158,7 +171,10 @@ int iommu_iotlb_flush(struct domain *d, dfn_t dfn, unsigned long page_count,
         unsigned long *e = entry(dfn + i);
 
         if ( e )
+        {
             flushes[e - mapping]++;
+            flushed_flags[e - mapping] |= flush_flags;
+        }
     }
 
     return 0;
@@ -326,6 +342,23 @@ static bool flushed_once(unsigned int from, unsigned int nr)
     for ( i = 0; i < NR_GFNS; i++ )
         if ( flushes[i] != (i >= from && i - from < nr) )
             return false;
+
+    return true;
+}
+
+/* Each of those dfns was flushed with exactly these flags. */
+static bool flushed_with(unsigned int from, unsigned int nr,
+                         unsigned int flags)
+{
+    unsigned int i;
+
+    for ( i = from; i < from + nr; i++ )
+        if ( flushed_flags[i] != flags )
+        {
+            printf("%s: dfn %#x flushed with %#x, not %#x\n", test_name,
+                   DFN + i, flushed_flags[i], flags);
+            return false;
+        }
 
     return true;
 }
@@ -582,6 +615,56 @@ static bool test_unmap_preempted(void)
     return false;
 }
 
+/*
+ * A coalesce frees a page table the IOMMU may still cache, so the map must
+ * flush before it returns even though the caller asked to defer the flush.
+ */
+static bool test_no_flush_coalesce(void)
+{
+    struct pv_iommu_map_pages passed = map_request(0, 4), map;
+    long rc;
+
+    passed.map_flags |= IOMMU_MAP_no_flush;
+    map = passed;
+    coalesce_dfn = DFN + 2;
+    rc = iommu_op(IOMMU_map_pages, &map);
+
+    if ( !rc && map_as_passed(&map, &passed, 4) && only_mapped(0, 4) &&
+         flushed_once(0, 4) &&
+         flushed_with(0, 4, IOMMU_FLUSHF_added | IOMMU_FLUSHF_modified) &&
+         references() == 4 && !gfns_held && !contexts_held )
+        return true;
+
+    return map_failed(rc, &map);
+}
+
+/* Entries a map only added wait for IOMMU_flush_pages, which needs no more. */
+static bool test_no_flush_added_only(void)
+{
+    struct pv_iommu_map_pages passed = map_request(0, 4), map;
+    struct pv_iommu_flush_pages flush = {
+        .ctx_no = CTX, .dfn = DFN, .pgsize = PAGE_SIZE_4K, .nr_pages = 4,
+    };
+    long rc;
+
+    passed.map_flags |= IOMMU_MAP_no_flush;
+    map = passed;
+    rc = iommu_op(IOMMU_map_pages, &map);
+
+    if ( rc || !map_as_passed(&map, &passed, 4) || !only_mapped(0, 4) ||
+         !flushed_once(0, 0) )
+        return map_failed(rc, &map);
+
+    rc = iommu_op(IOMMU_flush_pages, &flush);
+
+    if ( !rc && flushed_once(0, 4) &&
+         flushed_with(0, 4, IOMMU_FLUSHF_added) && references() == 4 &&
+         !gfns_held && !contexts_held )
+        return true;
+
+    return map_failed(rc, &map);
+}
+
 /* As the hardware domain maps into a domain it built. */
 static bool test_remote_map_preempted(void)
 {
@@ -651,6 +734,10 @@ static const struct {
       "request as passed", test_map_refused_after_preemption },
     { "unmap of 600 pages preempted twice: each page unmapped once, and the "
       "request as passed", test_unmap_preempted },
+    { "IOMMU_MAP_no_flush map that coalesces: flushed before it returns",
+      test_no_flush_coalesce },
+    { "IOMMU_MAP_no_flush map that only adds: flushed by IOMMU_flush_pages, "
+      "for added entries only", test_no_flush_added_only },
     { "remote map of 600 pages preempted twice: resumed as a remote map, and "
       "the request as passed", test_remote_map_preempted },
     { "resume bits on a noop, or past a map's last page: refused",
@@ -669,6 +756,8 @@ int main(void)
         memset(&entries, 0, sizeof(entries));
         memset(mapping, 0, sizeof(mapping));
         memset(flushes, 0, sizeof(flushes));
+        memset(flushed_flags, 0, sizeof(flushed_flags));
+        coalesce_dfn = 0;
         contexts_held = 0;
         gfns_held = 0;
         preempt = false;
