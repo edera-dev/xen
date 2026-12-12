@@ -446,7 +446,13 @@ static long map_pages_op(struct pv_iommu_map_pages *map, struct domain *d,
         }
     }
 
-    if ( map->map_flags & IOMMU_MAP_no_flush )
+    /*
+     * Only entries the map added can wait for flush_pages_op(). One that
+     * changed a present entry, such as by merging a run into a superpage, has
+     * left a stale translation behind and flushes now.
+     */
+    if ( (map->map_flags & IOMMU_MAP_no_flush) &&
+         !(flush_flags & ~IOMMU_FLUSHF_added) )
         flush_ret = 0;
     else
         flush_ret = iommu_iotlb_flush(d, dfn0, i - first, flush_flags,
@@ -470,12 +476,11 @@ static long flush_pages_op(struct pv_iommu_flush_pages *flush, struct domain *d)
         return -EINVAL;
 
     /*
-     * The mappings this covers were installed with the flush suppressed, so
-     * name both flags rather than tracking what each of those calls did.
+     * map_pages_op() defers the flush only for entries it added, so the
+     * flush an added mapping needs is enough.
      */
     ret = iommu_iotlb_flush(d, _dfn(flush->dfn), flush->nr_pages,
-                            IOMMU_FLUSHF_added | IOMMU_FLUSHF_modified,
-                            flush->ctx_no);
+                            IOMMU_FLUSHF_added, flush->ctx_no);
 
     iommu_put_context(ctx);
 
