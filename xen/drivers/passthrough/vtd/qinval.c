@@ -48,32 +48,40 @@ static void print_qi_regs(const struct vtd_iommu *iommu)
     printk(" IQT = %"PRIx64"\n", dmar_readq(iommu->reg, DMAR_IQT_REG));
 }
 
+/*
+ * Xen alone writes IQT, so the tail is kept in memory. IQH is read only when
+ * the cached head says the queue is full, as the head only advances and a
+ * stale copy can only overstate how full the queue is.
+ */
 static unsigned int qinval_next_index(struct vtd_iommu *iommu)
 {
-    unsigned int tail = dmar_readl(iommu->reg, DMAR_IQT_REG);
-
-    tail /= sizeof(struct qinval_entry);
+    unsigned int tail = iommu->qinval_tail;
 
     /* (tail+1 == head) indicates a full queue, wait for HW */
-    while ( ((tail + 1) & (qi_entry_nr - 1)) ==
-            (dmar_readl(iommu->reg, DMAR_IQH_REG) / sizeof(struct qinval_entry)) )
+    while ( ((tail + 1) & (qi_entry_nr - 1)) == iommu->qinval_head )
     {
-        printk_once(XENLOG_ERR VTDPREFIX " IOMMU#%u: no QI slot available\n",
-                    iommu->index);
-        cpu_relax();
+        unsigned int head = dmar_readl(iommu->reg, DMAR_IQH_REG) /
+                            sizeof(struct qinval_entry);
+
+        if ( head == iommu->qinval_head )
+        {
+            printk_once(XENLOG_ERR VTDPREFIX
+                        " IOMMU#%u: no QI slot available\n", iommu->index);
+            cpu_relax();
+        }
+
+        iommu->qinval_head = head;
     }
 
     return tail;
 }
 
+/* qinval_submit_wait() hands the entry to the hardware with its IQT write. */
 static void qinval_update_qtail(struct vtd_iommu *iommu, unsigned int index)
 {
-    unsigned int val;
-
     /* Need hold register lock when update tail */
     ASSERT( spin_is_locked(&iommu->register_lock) );
-    val = (index + 1) & (qi_entry_nr - 1);
-    dmar_writel(iommu->reg, DMAR_IQT_REG, val * sizeof(struct qinval_entry));
+    iommu->qinval_tail = (index + 1) & (qi_entry_nr - 1);
 }
 
 static struct qinval_entry *qi_map_entry(const struct vtd_iommu *iommu,
@@ -84,6 +92,40 @@ static struct qinval_entry *qi_map_entry(const struct vtd_iommu *iommu,
     struct qinval_entry *entries = map_vtd_domain_page(base);
 
     return &entries[index % (PAGE_SIZE / sizeof(*entries))];
+}
+
+static DEFINE_PER_CPU(uint32_t, poll_slot);
+
+/*
+ * Queue a wait descriptor behind the caller's descriptor at index and hand both
+ * to the hardware with a single IQT write. qinval_wait() then polls for it.
+ */
+static void qinval_submit_wait(struct vtd_iommu *iommu, unsigned int index)
+{
+    struct qinval_entry *qinval_entry;
+    uint32_t *this_poll_slot = &this_cpu(poll_slot);
+
+    qinval_update_qtail(iommu, index);
+
+    ACCESS_ONCE(*this_poll_slot) = QINVAL_STAT_INIT;
+    index = qinval_next_index(iommu);
+    qinval_entry = qi_map_entry(iommu, index);
+
+    qinval_entry->q.inv_wait_dsc.lo.type = TYPE_INVAL_WAIT;
+    qinval_entry->q.inv_wait_dsc.lo.iflag = 0;
+    qinval_entry->q.inv_wait_dsc.lo.sw = 1;
+    qinval_entry->q.inv_wait_dsc.lo.fn = 1;
+    qinval_entry->q.inv_wait_dsc.lo.res_1 = 0;
+    qinval_entry->q.inv_wait_dsc.lo.sdata = QINVAL_STAT_DONE;
+    qinval_entry->q.inv_wait_dsc.hi.saddr = virt_to_maddr(this_poll_slot);
+
+    unmap_vtd_domain_page(qinval_entry);
+
+    qinval_update_qtail(iommu, index);
+    /* writel() has no memory clobber to keep the descriptors ahead of it. */
+    barrier();
+    dmar_writel(iommu->reg, DMAR_IQT_REG,
+                iommu->qinval_tail * sizeof(struct qinval_entry));
 }
 
 static int __must_check queue_invalidate_context_sync(struct vtd_iommu *iommu,
@@ -108,7 +150,7 @@ static int __must_check queue_invalidate_context_sync(struct vtd_iommu *iommu,
     qinval_entry->q.cc_inv_dsc.lo.res_2 = 0;
     qinval_entry->q.cc_inv_dsc.hi.res = 0;
 
-    qinval_update_qtail(iommu, index);
+    qinval_submit_wait(iommu, index);
     spin_unlock_irqrestore(&iommu->register_lock, flags);
 
     unmap_vtd_domain_page(qinval_entry);
@@ -142,7 +184,7 @@ static int __must_check queue_invalidate_iotlb_sync(struct vtd_iommu *iommu,
     qinval_entry->q.iotlb_inv_dsc.hi.res_1 = 0;
     qinval_entry->q.iotlb_inv_dsc.hi.addr = addr >> PAGE_SHIFT_4K;
 
-    qinval_update_qtail(iommu, index);
+    qinval_submit_wait(iommu, index);
     spin_unlock_irqrestore(&iommu->register_lock, flags);
 
     unmap_vtd_domain_page(qinval_entry);
@@ -150,74 +192,44 @@ static int __must_check queue_invalidate_iotlb_sync(struct vtd_iommu *iommu,
     return invalidate_sync(iommu);
 }
 
-static int __must_check queue_invalidate_wait(struct vtd_iommu *iommu,
-                                              u8 iflag, u8 sw, u8 fn,
-                                              bool flush_dev_iotlb)
+static int __must_check qinval_wait(struct vtd_iommu *iommu,
+                                    bool flush_dev_iotlb)
 {
-    static DEFINE_PER_CPU(uint32_t, poll_slot);
-    unsigned int index;
-    unsigned long flags;
-    struct qinval_entry *qinval_entry;
-    uint32_t *this_poll_slot = &this_cpu(poll_slot);
+    static unsigned int __read_mostly threshold = 1;
+    const uint32_t *this_poll_slot = &this_cpu(poll_slot);
+    s_time_t start = NOW();
+    s_time_t timeout = start + (flush_dev_iotlb
+                                ? iommu_dev_iotlb_timeout
+                                : 100) * MILLISECS(threshold);
 
-    spin_lock_irqsave(&iommu->register_lock, flags);
-    ACCESS_ONCE(*this_poll_slot) = QINVAL_STAT_INIT;
-    index = qinval_next_index(iommu);
-    qinval_entry = qi_map_entry(iommu, index);
-
-    qinval_entry->q.inv_wait_dsc.lo.type = TYPE_INVAL_WAIT;
-    qinval_entry->q.inv_wait_dsc.lo.iflag = iflag;
-    qinval_entry->q.inv_wait_dsc.lo.sw = sw;
-    qinval_entry->q.inv_wait_dsc.lo.fn = fn;
-    qinval_entry->q.inv_wait_dsc.lo.res_1 = 0;
-    qinval_entry->q.inv_wait_dsc.lo.sdata = QINVAL_STAT_DONE;
-    qinval_entry->q.inv_wait_dsc.hi.saddr = virt_to_maddr(this_poll_slot);
-
-    qinval_update_qtail(iommu, index);
-    spin_unlock_irqrestore(&iommu->register_lock, flags);
-
-    unmap_vtd_domain_page(qinval_entry);
-
-    /* Now we don't support interrupt method */
-    if ( sw )
+    while ( ACCESS_ONCE(*this_poll_slot) != QINVAL_STAT_DONE )
     {
-        static unsigned int __read_mostly threshold = 1;
-        s_time_t start = NOW();
-        s_time_t timeout = start + (flush_dev_iotlb
-                                    ? iommu_dev_iotlb_timeout
-                                    : 100) * MILLISECS(threshold);
-
-        while ( ACCESS_ONCE(*this_poll_slot) != QINVAL_STAT_DONE )
+        if ( timeout && NOW() > timeout )
         {
-            if ( timeout && NOW() > timeout )
-            {
-                threshold |= threshold << 1;
-                printk(XENLOG_WARNING VTDPREFIX
-                       " IOMMU#%u: QI%s wait descriptor taking too long\n",
-                       iommu->index, flush_dev_iotlb ? " dev" : "");
-                print_qi_regs(iommu);
-                timeout = 0;
-            }
-            cpu_relax();
-        }
-
-        if ( !timeout )
+            threshold |= threshold << 1;
             printk(XENLOG_WARNING VTDPREFIX
-                   " IOMMU#%u: QI%s wait descriptor took %lums\n",
-                   iommu->index, flush_dev_iotlb ? " dev" : "",
-                   (NOW() - start) / 10000000);
-
-        return 0;
+                   " IOMMU#%u: QI%s wait descriptor taking too long\n",
+                   iommu->index, flush_dev_iotlb ? " dev" : "");
+            print_qi_regs(iommu);
+            timeout = 0;
+        }
+        cpu_relax();
     }
 
-    return -EOPNOTSUPP;
+    if ( !timeout )
+        printk(XENLOG_WARNING VTDPREFIX
+               " IOMMU#%u: QI%s wait descriptor took %lums\n",
+               iommu->index, flush_dev_iotlb ? " dev" : "",
+               (NOW() - start) / MILLISECS(1));
+
+    return 0;
 }
 
 static int __must_check invalidate_sync(struct vtd_iommu *iommu)
 {
     ASSERT(iommu->qinval_maddr);
 
-    return queue_invalidate_wait(iommu, 0, 1, 1, 0);
+    return qinval_wait(iommu, false);
 }
 
 static int __must_check dev_invalidate_sync(struct vtd_iommu *iommu,
@@ -226,7 +238,7 @@ static int __must_check dev_invalidate_sync(struct vtd_iommu *iommu,
     int rc;
 
     ASSERT(iommu->qinval_maddr);
-    rc = queue_invalidate_wait(iommu, 0, 1, 1, 1);
+    rc = qinval_wait(iommu, true);
     if ( rc == -ETIMEDOUT && !pdev->broken )
     {
         struct domain *d = rcu_lock_domain(pdev->domain);
@@ -275,7 +287,7 @@ static int qinval_device_iotlb_sync(struct vtd_iommu *iommu,
     qinval_entry->q.dev_iotlb_inv_dsc.hi.res_1 = 0;
     qinval_entry->q.dev_iotlb_inv_dsc.hi.addr = addr >> PAGE_SHIFT_4K;
 
-    qinval_update_qtail(iommu, index);
+    qinval_submit_wait(iommu, index);
     spin_unlock_irqrestore(&iommu->register_lock, flags);
 
     unmap_vtd_domain_page(qinval_entry);
@@ -400,7 +412,7 @@ static int __must_check queue_invalidate_iec_sync(struct vtd_iommu *iommu,
     qinval_entry->q.iec_inv_dsc.lo.res_2 = 0;
     qinval_entry->q.iec_inv_dsc.hi.res = 0;
 
-    qinval_update_qtail(iommu, index);
+    qinval_submit_wait(iommu, index);
     spin_unlock_irqrestore(&iommu->register_lock, flags);
 
     unmap_vtd_domain_page(qinval_entry);
@@ -550,6 +562,7 @@ int enable_qinval(struct vtd_iommu *iommu)
                 iommu->qinval_maddr | qi_pg_order);
 
     dmar_writeq(iommu->reg, DMAR_IQT_REG, 0);
+    iommu->qinval_tail = iommu->qinval_head = 0;
 
     /* enable queued invalidation hardware */
     sts = dmar_readl(iommu->reg, DMAR_GSTS_REG);
