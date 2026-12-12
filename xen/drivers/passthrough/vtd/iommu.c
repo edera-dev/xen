@@ -599,7 +599,9 @@ static int __must_check cf_check iommu_flush_iotlb(struct domain *d,
 
         if ( !page_count || (page_count & (page_count - 1)) ||
              dfn_eq(dfn, INVALID_DFN) || !IS_ALIGNED(dfn_x(dfn), page_count) )
-            rc = iommu_flush_iotlb_dsi(iommu, iommu_domid, 0);
+            rc = iommu_flush_iotlb_dsi(iommu, iommu_domid,
+                                       !(flush_flags & (IOMMU_FLUSHF_modified |
+                                                        IOMMU_FLUSHF_all)));
         else
             rc = iommu_flush_iotlb_psi(iommu, iommu_domid,
                                        dfn_to_daddr(dfn),
