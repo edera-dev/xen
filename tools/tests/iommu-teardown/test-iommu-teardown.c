@@ -62,6 +62,9 @@ static unsigned int pgtables;
 static unsigned int flushes;
 static unsigned int last_did;
 
+/* Whether the last VT-d flush was domain-selective, and skippable. */
+static bool last_dsi, last_non_present;
+
 static bool fails_now(void)
 {
     return ++nr_allocs == fail_at;
@@ -200,6 +203,8 @@ int iommu_flush_iotlb_dsi(struct vtd_iommu *iommu, u16 did,
                           bool flush_non_present_entry)
 {
     flushed(did);
+    last_dsi = true;
+    last_non_present = flush_non_present_entry;
 
     return 0;
 }
@@ -208,6 +213,8 @@ int iommu_flush_iotlb_psi(struct vtd_iommu *iommu, u16 did, u64 addr,
                           unsigned int order, bool flush_non_present_entry)
 {
     flushed(did);
+    last_dsi = false;
+    last_non_present = flush_non_present_entry;
 
     return 0;
 }
@@ -433,6 +440,44 @@ static bool test_flush(void)
     return sent(flush(), amd ? 1 : 2, did);
 }
 
+/*
+ * A flush of nr pages from dfn 0x100 with these flags goes domain-selective,
+ * and hardware without caching mode may skip it only if non_present is set.
+ */
+static bool sent_dsi(unsigned long nr, unsigned int flags, bool non_present)
+{
+    int rc;
+
+    flushes = 0;
+    rc = iommu_flush_iotlb(&dom, ctx(), _dfn(0x100), nr, flags);
+
+    if ( !rc && flushes == 1 && last_dsi && last_non_present == non_present )
+        return true;
+
+    printf("%s: flags %#x: rc %d, %u flushes sent, the last %s, "
+           "non-present %d\n", test_name, flags, rc, flushes,
+           last_dsi ? "domain-selective" : "page-selective", last_non_present);
+    return false;
+}
+
+/*
+ * A range that is not a power of two goes domain-selective, which must still
+ * invalidate whenever a present entry changed or a table was freed.
+ */
+static bool test_dsi_non_present(void)
+{
+    if ( init() )
+        return false;
+
+    dev_cnt()[1] = 1;
+
+    return sent_dsi(3, IOMMU_FLUSHF_added, true) &&
+           sent_dsi(3, IOMMU_FLUSHF_modified, false) &&
+           sent_dsi(3, IOMMU_FLUSHF_added | IOMMU_FLUSHF_modified, false) &&
+           sent_dsi(0, IOMMU_FLUSHF_all, false) &&
+           sent_dsi(0, IOMMU_FLUSHF_added | IOMMU_FLUSHF_all, false);
+}
+
 static const struct {
     const char *name;
     bool (*run)(void);
@@ -459,6 +504,8 @@ static const struct {
     BOTH("flush after teardown: nothing sent", test_flush_after_teardown),
     BOTH("flush of a context in use: sent to the IOMMU with a device, under "
          "its DID", test_flush),
+    { "VT-d: domain-selective flush: skippable only when entries were only "
+      "added", test_dsi_non_present, false },
 #undef BOTH
 };
 
@@ -499,6 +546,8 @@ int main(void)
         pgtables = 0;
         flushes = 0;
         last_did = 0;
+        last_dsi = false;
+        last_non_present = false;
 
         /* Named first, so that a fault shows which test it was. */
         test_name = tests[i].name;
