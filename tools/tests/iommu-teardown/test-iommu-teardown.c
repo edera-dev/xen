@@ -10,6 +10,9 @@
  * p2m is torn down after that and its IOTLB flushes still reach the
  * context, so a flush after teardown must send nothing, while a context in
  * use must be flushed on each IOMMU it has devices behind, under its DID.
+ * A page table unhooked from a non-default context must not go back to the
+ * arena, which hands it out again at once, until a flush of the whole
+ * context has succeeded.
  */
 
 #include "harness.h"
@@ -45,6 +48,18 @@ static unsigned long dids[NR_IOMMUS];
 
 /* Whether the case is for AMD rather than VT-d. */
 static bool amd;
+
+/* A non-default context, and the tables unhooked from it. */
+static struct iommu_context other_ctx = { .id = 1 };
+static struct page_info tables[2];
+
+/* What the arena got back, in order, and whether the next flush fails. */
+static struct page_info *arena_got[4];
+static unsigned int arena_freed;
+static bool flush_fails;
+
+struct page_list_head free_pgt_list;
+struct tasklet free_pgt_tasklet;
 
 /*
  * Allocations still live, so that one freed twice, or never, shows.  The
@@ -189,6 +204,81 @@ unsigned int get_order_from_pages(unsigned long nr_pages)
 
     return order;
 }
+
+void page_list_add_tail(struct page_info *pg, struct page_list_head *head)
+{
+    pg->next = NULL;
+    pg->prev = head->tail;
+    if ( head->tail )
+        head->tail->next = pg;
+    else
+        head->next = pg;
+    head->tail = pg;
+}
+
+void page_list_del(struct page_info *pg, struct page_list_head *head)
+{
+    if ( pg->prev )
+        pg->prev->next = pg->next;
+    else
+        head->next = pg->next;
+    if ( pg->next )
+        pg->next->prev = pg->prev;
+    else
+        head->tail = pg->prev;
+    pg->prev = pg->next = NULL;
+}
+
+struct page_info *page_list_remove_head(struct page_list_head *head)
+{
+    struct page_info *pg = head->next;
+
+    if ( pg )
+        page_list_del(pg, head);
+
+    return pg;
+}
+
+bool iommu_arena_free_page(struct iommu_arena *arena, struct page_info *pg)
+{
+    assert(arena_freed < ARRAY_SIZE(arena_got));
+    arena_got[arena_freed++] = pg;
+
+    return true;
+}
+
+void tasklet_schedule(struct tasklet *t)
+{
+    t->scheduled++;
+}
+
+void domain_crash(struct domain *d)
+{
+}
+
+struct iommu_context *iommu_get_context(struct domain *d, uint16_t ctx_id)
+{
+    if ( ctx_id == other_ctx.id )
+        return &other_ctx;
+
+    return ctx_id ? NULL : iommu_default_context(d);
+}
+
+void iommu_put_context(struct iommu_context *c)
+{
+}
+
+static unsigned int flush_calls;
+
+static int iotlb_flush(struct domain *d, struct iommu_context *c, dfn_t dfn,
+                       unsigned long page_count, unsigned int flush_flags)
+{
+    flush_calls++;
+
+    return flush_fails ? -EIO : 0;
+}
+
+static const struct iommu_ops ops = { .iotlb_flush = iotlb_flush };
 
 static void flushed(unsigned int did)
 {
@@ -433,6 +523,106 @@ static bool test_flush(void)
     return sent(flush(), amd ? 1 : 2, did);
 }
 
+/* Sets up the non-default context holding both tables. */
+static bool other_ctx_init(void)
+{
+    unsigned int i;
+
+    dom.iommu.platform_ops = &ops;
+    other_ctx = (struct iommu_context){ .id = 1 };
+    if ( arch_iommu_context_init(&dom, &other_ctx, 0) )
+        return false;
+
+    for ( i = 0; i < ARRAY_SIZE(tables); i++ )
+        page_list_add_tail(&tables[i], &other_ctx.arch.pgtables);
+
+    return true;
+}
+
+static bool arena_has(unsigned int nr, struct page_info *first,
+                      struct page_info *second, const char *after)
+{
+    if ( arena_freed == nr && (nr < 1 || arena_got[0] == first) &&
+         (nr < 2 || arena_got[1] == second) && !free_pgt_tasklet.scheduled )
+        return true;
+
+    printf("%s: after %s: %u tables back in the arena, want %u; tasklet "
+           "scheduled %u times\n", test_name, after, arena_freed, nr,
+           free_pgt_tasklet.scheduled);
+    return false;
+}
+
+static bool test_unhooked_held(void)
+{
+    if ( !other_ctx_init() )
+        return false;
+
+    iommu_queue_free_pgtable(&dom, &other_ctx, &tables[0]);
+    if ( !arena_has(0, NULL, NULL, "the unhook") )
+        return false;
+
+    /* Not the whole context, or no modified entry: a driver may skip it. */
+    if ( iommu_iotlb_flush(&dom, _dfn(0x100), 1, IOMMU_FLUSHF_modified, 1) ||
+         !arena_has(0, NULL, NULL, "a flush of one page") ||
+         iommu_iotlb_flush_all(&dom, 1, IOMMU_FLUSHF_added) ||
+         !arena_has(0, NULL, NULL, "a flush-all naming only added entries") )
+        return false;
+
+    flush_fails = true;
+    if ( !iommu_iotlb_flush(&dom, _dfn(0x100), 1,
+                            IOMMU_FLUSHF_modified | IOMMU_FLUSHF_all, 1) ||
+         !arena_has(0, NULL, NULL, "a failed flush") ||
+         !iommu_iotlb_flush_all(&dom, 1, IOMMU_FLUSHF_modified) ||
+         !arena_has(0, NULL, NULL, "a failed flush-all") )
+        return false;
+    flush_fails = false;
+
+    /* A later unhook joins the first, and one flush returns both. */
+    iommu_queue_free_pgtable(&dom, &other_ctx, &tables[1]);
+    if ( iommu_iotlb_flush(&dom, _dfn(0x100), 1,
+                           IOMMU_FLUSHF_modified | IOMMU_FLUSHF_all, 1) ||
+         !arena_has(2, &tables[0], &tables[1], "a flush of the context") )
+        return false;
+
+    /* Nothing is returned twice. */
+    return !iommu_iotlb_flush_all(&dom, 1, IOMMU_FLUSHF_modified) &&
+           arena_has(2, &tables[0], &tables[1], "a second flush") &&
+           flush_calls == 6 && !other_ctx.arch.pgtables.next;
+}
+
+static bool test_unhooked_flush_all(void)
+{
+    if ( !other_ctx_init() )
+        return false;
+
+    iommu_queue_free_pgtable(&dom, &other_ctx, &tables[1]);
+
+    return !iommu_iotlb_flush_all(&dom, 1, IOMMU_FLUSHF_modified) &&
+           arena_has(1, &tables[1], NULL, "a flush-all");
+}
+
+static bool test_unhooked_default(void)
+{
+    struct iommu_context *c = iommu_default_context(&dom);
+
+    if ( init() )
+        return false;
+
+    INIT_PAGE_LIST_HEAD(&free_pgt_list);
+    page_list_add_tail(&tables[0], &c->arch.pgtables);
+    iommu_queue_free_pgtable(&dom, c, &tables[0]);
+
+    if ( free_pgt_list.next == &tables[0] && free_pgt_tasklet.scheduled == 1 &&
+         !arena_freed && !c->arch.freed_pgtables.next )
+        return true;
+
+    printf("%s: %s the per-CPU list, tasklet scheduled %u times, %u tables "
+           "back in the arena\n", test_name,
+           free_pgt_list.next == &tables[0] ? "on" : "not on",
+           free_pgt_tasklet.scheduled, arena_freed);
+    return false;
+}
+
 static const struct {
     const char *name;
     bool (*run)(void);
@@ -459,6 +649,12 @@ static const struct {
     BOTH("flush after teardown: nothing sent", test_flush_after_teardown),
     BOTH("flush of a context in use: sent to the IOMMU with a device, under "
          "its DID", test_flush),
+    { "non-default context: an unhooked table back in the arena only after "
+      "a successful flush of the whole context", test_unhooked_held, false },
+    { "non-default context: a flush-all naming a modified entry returns an "
+      "unhooked table", test_unhooked_flush_all, false },
+    { "default context: an unhooked table still freed by the tasklet",
+      test_unhooked_default, false },
 #undef BOTH
 };
 
@@ -499,6 +695,12 @@ int main(void)
         pgtables = 0;
         flushes = 0;
         last_did = 0;
+        memset(tables, 0, sizeof(tables));
+        memset(arena_got, 0, sizeof(arena_got));
+        arena_freed = 0;
+        flush_fails = false;
+        flush_calls = 0;
+        free_pgt_tasklet.scheduled = 0;
 
         /* Named first, so that a fault shows which test it was. */
         test_name = tests[i].name;

@@ -192,6 +192,11 @@ int arch_iommu_pviommu_teardown(struct domain *d)
     return 0;
 }
 
+void arch_iommu_iotlb_flushed(struct domain *d, struct iommu_context *ctx,
+                              unsigned int flush_flags)
+{
+}
+
 void __hwdom_init arch_iommu_hwdom_init(struct domain *d)
 {
     /* Set to false options not supported on ARM. */

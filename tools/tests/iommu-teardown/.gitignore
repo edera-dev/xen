@@ -1,6 +1,7 @@
 *.tmp
 /amd-cmd.c
 /amd.c
+/common.c
 /identity_map.h
 /list.h
 /test-iommu-teardown

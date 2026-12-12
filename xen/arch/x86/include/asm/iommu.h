@@ -40,6 +40,8 @@ struct iommu_context;
 struct arch_iommu_context
 {
     struct page_list_head pgtables;
+    /* Unhooked tables of a non-default context, kept until a flush. */
+    struct page_list_head freed_pgtables;
     struct list_head identity_maps;
 
 

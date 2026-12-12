@@ -2,10 +2,11 @@
 /*
  * Unit tests for a domain's default IOMMU context on VT-d and AMD, from
  * context init to domain teardown, built from the drivers' context init,
- * teardown and IOTLB flush functions and x86's list setup and identity map
- * teardown.  The IOMMUs are entries on a list, each with a DID map.  The
- * allocators can be made to fail, and the test counts the allocations,
- * page-table pages, DIDs and flushes the code under test leaves behind.
+ * teardown and IOTLB flush functions, x86's list setup, identity map
+ * teardown and page-table freeing, and the common IOTLB flush.  The IOMMUs
+ * are entries on a list, each with a DID map.  The allocators can be made to
+ * fail, and the test counts the allocations, page-table pages, DIDs and
+ * flushes the code under test leaves behind.
  */
 
 #ifndef TEST_HARNESS_H
@@ -28,6 +29,7 @@
 
 #define ASSERT(p) assert(p)
 #define BUG()     assert(!"BUG")
+#define unlikely(x) (x)
 
 /* For Xen's list.h. */
 #define smp_wmb()            __sync_synchronize()
@@ -51,6 +53,7 @@ typedef unsigned long dfn_t;
 #define dfn_eq(a, b)    ((a) == (b))
 #define INVALID_DFN     (~0UL)
 #define dfn_to_daddr(d) ((daddr_t)(d) << 12)
+#define PRI_dfn         "lx"
 
 /* As xen/include/xen/iommu.h defines them. */
 #define IOMMU_FLUSHF_added    (1u << 0)
@@ -60,12 +63,18 @@ typedef unsigned long dfn_t;
 
 unsigned int get_order_from_pages(unsigned long nr_pages);
 
-struct page_info;
+struct page_info {
+    struct page_info *prev, *next;
+};
 
 struct page_list_head {
     struct page_info *next, *tail;
 };
 #define INIT_PAGE_LIST_HEAD(head) ((head)->next = (head)->tail = NULL)
+
+void page_list_add_tail(struct page_info *pg, struct page_list_head *head);
+void page_list_del(struct page_info *pg, struct page_list_head *head);
+struct page_info *page_list_remove_head(struct page_list_head *head);
 
 /* The parts of struct iommu_context the drivers use here. */
 struct iommu_context {
@@ -73,6 +82,7 @@ struct iommu_context {
     bool opaque;
     struct {
         struct page_list_head pgtables;
+        struct page_list_head freed_pgtables;
         struct list_head identity_maps;
         union {
             struct {
@@ -91,8 +101,24 @@ struct iommu_context {
     } arch;
 };
 
+struct domain;
+
+struct iommu_ops {
+    int (*iotlb_flush)(struct domain *d, struct iommu_context *ctx,
+                       dfn_t dfn, unsigned long page_count,
+                       unsigned int flush_flags);
+};
+#define iommu_call(ops, fn, args...) ((ops)->fn(args))
+
+struct iommu_arena {
+    unsigned int used_pages;
+};
+bool iommu_arena_free_page(struct iommu_arena *arena, struct page_info *pg);
+
 struct domain_iommu {
+    const struct iommu_ops *platform_ops;
     struct {
+        struct iommu_arena pt_arena;
         struct {
             unsigned int paging_mode;
         } amd;
@@ -105,6 +131,7 @@ typedef struct {
 
 struct domain {
     domid_t domain_id;
+    bool is_shutting_down;
     struct domain_iommu iommu;
     struct iommu_context default_ctx;
     /* Whether the IOMMU uses the p2m's page tables, and their root. */
@@ -121,6 +148,29 @@ struct domain {
 #define pagetable_get_paddr(pgt)   ((pgt).root)
 
 extern struct domain *dom_xen;
+
+#define is_iommu_enabled(d)  true
+#define printk_ratelimit()   false
+#define XENLOG_ERR
+#define printk(fmt, args...) ((void)0)
+void domain_crash(struct domain *d);
+
+struct iommu_context *iommu_get_context(struct domain *d, uint16_t ctx_id);
+void iommu_put_context(struct iommu_context *ctx);
+int iommu_iotlb_flush(struct domain *d, dfn_t dfn, unsigned long page_count,
+                      unsigned int flush_flags, uint16_t ctx_id);
+int iommu_iotlb_flush_all(struct domain *d, uint16_t ctx_id,
+                          unsigned int flush_flags);
+
+/* One CPU, whose tasklet frees the default context's unhooked tables. */
+struct tasklet {
+    unsigned int scheduled;
+};
+#define smp_processor_id()  0U
+#define per_cpu(var, cpu)   (*((void)(cpu), &(var)))
+extern struct page_list_head free_pgt_list;
+extern struct tasklet free_pgt_tasklet;
+void tasklet_schedule(struct tasklet *t);
 
 /* Allocate from, and free to, the test's own counted allocator. */
 void *test_alloc(size_t size);
@@ -142,6 +192,10 @@ int iommu_free_pgtables(struct domain *d, struct iommu_context *ctx);
 int arch_iommu_context_init(struct domain *d, struct iommu_context *ctx,
                             u32 flags);
 void iommu_identity_map_teardown(struct domain *d, struct iommu_context *ctx);
+void iommu_queue_free_pgtable(struct domain *d, struct iommu_context *ctx,
+                              struct page_info *pg);
+void arch_iommu_iotlb_flushed(struct domain *d, struct iommu_context *ctx,
+                              unsigned int flush_flags);
 
 /* VT-d */
 struct vtd_iommu {

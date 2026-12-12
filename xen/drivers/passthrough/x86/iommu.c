@@ -208,6 +208,7 @@ int arch_iommu_domain_init(struct domain *d)
 int arch_iommu_context_init(struct domain *d, struct iommu_context *ctx, u32 flags)
 {
     INIT_PAGE_LIST_HEAD(&ctx->arch.pgtables);
+    INIT_PAGE_LIST_HEAD(&ctx->arch.freed_pgtables);
     INIT_LIST_HEAD(&ctx->arch.identity_maps);
 
     return 0;
@@ -804,7 +805,8 @@ int cf_check iommu_free_pgtables(struct domain *d, struct iommu_context *ctx)
      */
     iommu_vcall(hd->platform_ops, clear_root_pgtable, d, ctx);
 
-    while ( (pg = page_list_remove_head(&ctx->arch.pgtables)) )
+    while ( (pg = page_list_remove_head(&ctx->arch.freed_pgtables)) ||
+            (pg = page_list_remove_head(&ctx->arch.pgtables)) )
     {
         if (ctx->id == 0)
             free_domheap_page(pg);
@@ -921,6 +923,30 @@ void iommu_queue_free_pgtable(struct domain *d, struct iommu_context *ctx,
         tasklet_schedule(&per_cpu(free_pgt_tasklet, cpu));
     }
     else
+        /*
+         * The arena hands a page out again at once, possibly to a table of
+         * another context, so it may only have this one back once the IOMMU
+         * can no longer walk it.
+         */
+        page_list_add_tail(pg, &ctx->arch.freed_pgtables);
+}
+
+/*
+ * Called with the context lock held after a successful flush. Unhooked tables
+ * wait for one naming a modified entry and the whole context, as each coalesce
+ * and collapse asks for: drivers skip a flush naming no modified entry, and
+ * one over a range may miss the table.
+ */
+void arch_iommu_iotlb_flushed(struct domain *d, struct iommu_context *ctx,
+                              unsigned int flush_flags)
+{
+    struct page_info *pg;
+
+    if ( (flush_flags & (IOMMU_FLUSHF_modified | IOMMU_FLUSHF_all)) !=
+         (IOMMU_FLUSHF_modified | IOMMU_FLUSHF_all) )
+        return;
+
+    while ( (pg = page_list_remove_head(&ctx->arch.freed_pgtables)) )
         iommu_arena_free_page(&dom_iommu(d)->arch.pt_arena, pg);
 }
 

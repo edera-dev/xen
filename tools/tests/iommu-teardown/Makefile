@@ -3,7 +3,7 @@ include $(XEN_ROOT)/tools/Rules.mk
 
 TARGET := test-iommu-teardown
 
-GENERATED := vtd.c amd.c amd-cmd.c x86.c identity_map.h list.h
+GENERATED := vtd.c amd.c amd-cmd.c x86.c common.c identity_map.h list.h
 
 .PHONY: all
 all: $(TARGET)
@@ -59,7 +59,16 @@ amd-cmd.c: $(XEN_ROOT)/xen/drivers/passthrough/amd/iommu_cmd.c
 x86.c: $(XEN_ROOT)/xen/drivers/passthrough/x86/iommu.c
 	{ echo '#include "harness.h"'; \
 	  sed -n -e '/^int arch_iommu_context_init(/,/^}/p' \
-	         -e '/^void iommu_identity_map_teardown(/,/^}/p' <$<; \
+	         -e '/^void iommu_identity_map_teardown(/,/^}/p' \
+	         -e '/^void iommu_queue_free_pgtable(/,/^}/p' \
+	         -e '/^void arch_iommu_iotlb_flushed(/,/^}/p' <$<; \
+	} >$@.tmp
+	mv -f $@.tmp $@
+
+common.c: $(XEN_ROOT)/xen/drivers/passthrough/iommu.c
+	{ echo '#include "harness.h"'; \
+	  sed -n -e '/^int iommu_iotlb_flush(/,/^}/p' \
+	         -e '/^int iommu_iotlb_flush_all(/,/^}/p' <$<; \
 	} >$@.tmp
 	mv -f $@.tmp $@
 
@@ -76,7 +85,7 @@ CFLAGS += $(APPEND_CFLAGS)
 CFLAGS += $(CFLAGS_xeninclude)
 LDFLAGS += $(APPEND_LDFLAGS)
 
-OBJS := vtd.o amd.o amd-cmd.o x86.o test-iommu-teardown.o
+OBJS := vtd.o amd.o amd-cmd.o x86.o common.o test-iommu-teardown.o
 
 $(OBJS): harness.h identity_map.h list.h
 $(TARGET): $(OBJS)

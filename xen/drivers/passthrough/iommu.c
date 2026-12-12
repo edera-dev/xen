@@ -856,6 +856,8 @@ int iommu_iotlb_flush(struct domain *d, dfn_t dfn, unsigned long page_count,
         if ( !ctx->id && !is_hardware_domain(d) )
             domain_crash(d);
     }
+    else
+        arch_iommu_iotlb_flushed(d, ctx, flush_flags);
 
     iommu_put_context(ctx);
 
@@ -887,6 +889,8 @@ int iommu_iotlb_flush_all(struct domain *d, uint16_t ctx_id, unsigned int flush_
         if ( !is_hardware_domain(d) )
             domain_crash(d);
     }
+    else
+        arch_iommu_iotlb_flushed(d, ctx, flush_flags | IOMMU_FLUSHF_all);
 
     iommu_put_context(ctx);
     return rc;

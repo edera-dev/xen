@@ -629,6 +629,8 @@ DECLARE_PER_CPU(uint64_t, pv_mmu_update_calls);
 
 int arch_iommu_pviommu_init(struct domain *d, uint16_t nb_ctx, uint32_t arena_order);
 int arch_iommu_pviommu_teardown(struct domain *d);
+void arch_iommu_iotlb_flushed(struct domain *d, struct iommu_context *ctx,
+                              unsigned int flush_flags);
 bool arch_iommu_use_permitted(const struct domain *d);
 
 #ifdef CONFIG_X86
