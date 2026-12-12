@@ -489,6 +489,8 @@ struct vtd_iommu {
     struct acpi_drhd_unit *drhd;
 
     uint64_t qinval_maddr;   /* queue invalidation page machine address */
+    unsigned int qinval_tail; /* next free entry; IQT lags it until submit */
+    unsigned int qinval_head; /* queue head as last read from IQH */
 
     struct {
         uint64_t maddr;   /* interrupt remap table machine address */
