@@ -172,10 +172,12 @@ DEFINE_XEN_GUEST_HANDLE(pv_iommu_free_t);
 #define IOMMU_MAP_cache (1 << 2)
 
 /*
- * Don't flush the IOTLB for this call. The caller must issue IOMMU_flush_pages
- * over the range before a device uses it. Mapping a scattered buffer costs one
- * call per run of contiguous frames, and on some hardware the flush is far
- * more expensive than the mapping, so let a caller pay it once for the lot.
+ * Don't flush the IOTLB for the entries this call adds; Xen still flushes
+ * before it returns if the call changed an entry that was present. The caller
+ * must issue IOMMU_flush_pages over the range before a device uses it. Mapping
+ * a scattered buffer costs one call per run of contiguous frames, and on some
+ * hardware the flush is far more expensive than the mapping, so let a caller
+ * pay it once for the lot.
  */
 #define IOMMU_MAP_no_flush (1 << 3)
 
@@ -218,7 +220,8 @@ DEFINE_XEN_GUEST_HANDLE(pv_iommu_map_pages_t);
  * IOMMU_flush_pages
  * Flush the IOTLB over a device frame range on a IOMMU context.
  *
- * Pairs with IOMMU_MAP_no_flush.
+ * Pairs with IOMMU_MAP_no_flush, and covers only the entries such maps added,
+ * so it does nothing where the IOMMU needs no flush for a new entry.
  */
 struct pv_iommu_flush_pages {
     /* IN: IOMMU context number */
