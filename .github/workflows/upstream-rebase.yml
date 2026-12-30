@@ -28,9 +28,11 @@ name: Nightly upstream rebase
 # model.
 #
 # Repository configuration this needs:
-#   vars.REBASE_APP_CLIENT_ID, secrets.REBASE_APP_PRIVATE_KEY
+#   vars.KERNEL_REBASE_APP_CLIENT_ID
 #       A GitHub App installed on this repository with contents, pull requests
 #       and workflows write, allowed to bypass the edera/4.22 protection rules.
+#       Its token is minted with the job's OIDC token through a workload
+#       federation policy on the App that names this workflow and branch.
 #       GITHUB_TOKEN cannot do this job: it cannot push commits that touch
 #       .github/workflows/ (every rebase rewrites the ones that add them), and
 #       pull requests it opens do not trigger the review checks.
@@ -436,6 +438,7 @@ jobs:
       group: edera-4.22-push
       cancel-in-progress: false
     permissions:
+      id-token: write
       contents: read
       issues: write
     steps:
@@ -468,10 +471,9 @@ jobs:
       - name: App token
         id: app
         if: needs.rebase.outputs.produced == 'true'
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          client-id: ${{ vars.REBASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.REBASE_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.KERNEL_REBASE_APP_CLIENT_ID }}
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: write
