@@ -3,47 +3,155 @@ name: Land upstream rebase
 # Lands a nightly rebase that needed review (see upstream-rebase.yml) once a
 # maintainer approves its pull request.
 #
-# A rebase replaces edera/4.22 rather than merging into it, so the merge
-# button is the wrong tool: it would graft a second copy of the whole series
-# onto the old one. Approving instead force-pushes edera/4.22 to the exact
-# commit that was approved, and GitHub then marks the pull request merged.
+# A rebase replaces edera/4.22 rather than merging into it, so the merge button
+# is the wrong tool: it would graft a second copy of the whole series onto the
+# old one. Approving instead force-pushes the tree to the exact commit that
+# was approved, and GitHub then marks the pull request merged.
+#
+# The App token comes from a workload federation policy that matches this
+# workflow on its branch, which a run started by a review cannot satisfy: it
+# would run from the pull request's merge ref. So an approval is landed by
+# the schedule within fifteen minutes, or at once by running this workflow
+# with the pull request's number. Each way lands on the most recent approval
+# of the current head, from a reviewer with write access whose latest review
+# is still an approval. A scheduled run lands only a pull request that would
+# pass every check below, and says nothing on the others, so polling does not
+# repeat comments.
 #
 # What has to hold before anything is pushed:
-#   - the pull request is a rebase/edera-4.22/... branch from this repository,
-#     targeting edera/4.22;
+#   - the pull request is a rebase/edera-4.22/... branch from this
+#     repository, targeting edera/4.22;
 #   - the review approved the current head, not an earlier one;
 #   - the approver has write access;
-#   - edera/4.22 is still the tip the rebase started from. The branch name
+#   - the tree is still the tip the branch was made from. The branch name
 #     records that tip, and branch names cannot be edited on an open pull
 #     request, so this is not something the pull request body can change. If
-#     edera/4.22 moved, nothing is pushed; the next nightly run rebases the new
-#     tip.
+#     the tree moved, nothing is pushed; the next nightly run starts from the
+#     new tip.
 
 on:
-  pull_request_review:
-    types: [submitted]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Number of the approved rebase pull request to land
+        type: string
+        required: true
+  schedule:
+    - cron: '7-59/15 * * * *'
 
 permissions:
   contents: read
 
-concurrency:
-  group: edera-4.22-push
-  cancel-in-progress: false
-
-env:
-  DOWNSTREAM: edera/4.22
-  CANDIDATE_PREFIX: rebase/edera-4.22/
-
 jobs:
-  land:
-    if: >-
-      github.event.review.state == 'approved'
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.base.ref == 'edera/4.22'
-      && startsWith(github.event.pull_request.head.ref, 'rebase/edera-4.22/')
+  select:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      pr: ${{ steps.find.outputs.pr }}
+      head_ref: ${{ steps.find.outputs.head_ref }}
+      head_sha: ${{ steps.find.outputs.head_sha }}
+      approver: ${{ steps.find.outputs.approver }}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
+        with:
+          egress-policy: audit
+
+      - name: Find the approved head
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        run: |
+          set -euo pipefail
+          say() {
+            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$1"
+          }
+
+          # Sets APPROVER to the newest reviewer with write access whose latest
+          # review approves HEAD_SHA, or to nothing.
+          find_approver() {
+            local logins login perm
+            logins=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" |
+              jq -rs --arg sha "$HEAD_SHA" '
+                add | map(select(.state != "COMMENTED" and .state != "PENDING"))
+                | group_by(.user.login) | map(last)
+                | map(select(.state == "APPROVED" and .commit_id == $sha))
+                | sort_by(.submitted_at) | reverse | .[].user.login')
+            APPROVER=
+            for login in $logins; do
+              # A deleted account has no permission to read.
+              perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$login/permission" -q .permission) || perm=
+              case $perm in
+                admin|maintain|write) APPROVER=$login; return ;;
+              esac
+            done
+          }
+
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # The branch name records the tip it was made from, so a pull
+            # request made from an older tip would only be refused by land.
+            tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/edera/4.22" -q .object.sha)
+            candidates=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=edera/4.22" |
+              jq -rs --arg repo "$GITHUB_REPOSITORY" --arg tip12 "${tip:0:12}" '
+                add | map(select(.head.repo.full_name == $repo
+                                 and (.head.ref | startswith("rebase/edera-4.22/"))
+                                 and (.head.ref | contains("-" + $tip12 + "-"))))
+                | sort_by(.number) | reverse | .[] | "\(.number) \(.head.ref) \(.head.sha)"')
+            APPROVER=
+            while read -r PR HEAD_REF HEAD_SHA; do
+              [ -n "$PR" ] || continue
+              find_approver
+              [ -z "$APPROVER" ] || break
+            done <<<"$candidates"
+            if [ -z "$APPROVER" ]; then
+              echo "No approved rebase of \`${tip:0:12}\` to land." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          else
+            if ! [[ $PR =~ ^[0-9]+$ ]]; then
+              echo "::error::pr must be a pull request number, not '$PR'."
+              exit 1
+            fi
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+            HEAD_REF=$(jq -r .head.ref <<<"$pr")
+            HEAD_SHA=$(jq -r .head.sha <<<"$pr")
+            if [ "$(jq -r .state <<<"$pr")" != open ] \
+              || [ "$(jq -r .head.repo.full_name <<<"$pr")" != "$GITHUB_REPOSITORY" ] \
+              || [ "$(jq -r .base.ref <<<"$pr")" != edera/4.22 ] \
+              || [[ $HEAD_REF != rebase/edera-4.22/* ]]; then
+              echo "::error::#$PR is not an open rebase/edera-4.22/... pull request from this repository into edera/4.22."
+              exit 1
+            fi
+            find_approver
+            if [ -z "$APPROVER" ]; then
+              say "Not landed: no reviewer with write access has a current review that approves the head, \`${HEAD_SHA:0:12}\`. Approve it, then run this again."
+              exit 1
+            fi
+          fi
+
+          {
+            echo "pr=$PR"
+            echo "head_ref=$HEAD_REF"
+            echo "head_sha=$HEAD_SHA"
+            echo "approver=$APPROVER"
+          } >> "$GITHUB_OUTPUT"
+
+  land:
+    needs: select
+    if: needs.select.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      # Shared with the nightly's publish job, so nothing else moves the tree
+      # while this runs.
+      group: edera-4.22-push
+      cancel-in-progress: false
+    permissions:
+      id-token: write
       contents: read
       pull-requests: write
     steps:
@@ -54,10 +162,9 @@ jobs:
 
       - name: App token
         id: app
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          client-id: ${{ vars.REBASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.REBASE_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.KERNEL_REBASE_APP_CLIENT_ID }}
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: write
@@ -66,54 +173,61 @@ jobs:
         env:
           APP_TOKEN: ${{ steps.app.outputs.token }}
           JOB_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          REVIEWED_SHA: ${{ github.event.review.commit_id }}
-          APPROVER: ${{ github.event.review.user.login }}
+          PR: ${{ needs.select.outputs.pr }}
+          BASE: edera/4.22
+          HEAD_REF: ${{ needs.select.outputs.head_ref }}
+          HEAD_SHA: ${{ needs.select.outputs.head_sha }}
+          APPROVER: ${{ needs.select.outputs.approver }}
         run: |
           set -euo pipefail
           say() {
             GH_TOKEN=$JOB_TOKEN gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$1"
           }
 
-          if [ "$REVIEWED_SHA" != "$HEAD_SHA" ]; then
-            say "Not landed: the approval was for \`${REVIEWED_SHA:0:12}\`, but the head is now \`${HEAD_SHA:0:12}\`. Approve the current head to land it."
-            exit 1
-          fi
-
-          perm=$(GH_TOKEN=$JOB_TOKEN gh api "repos/$GITHUB_REPOSITORY/collaborators/$APPROVER/permission" -q .permission)
-          case $perm in
-            admin|maintain|write) ;;
-            *)
-              say "Not landed: @$APPROVER does not have write access, so their approval cannot land a rebase."
-              exit 1 ;;
-          esac
-
-          # Name: <prefix><date>-<old 12>-<upstream 12>.
-          rest=${HEAD_REF#"$CANDIDATE_PREFIX"}
-          IFS=- read -r _date old12 up12 <<<"$rest"
-          if ! [[ $old12 =~ ^[0-9a-f]{12}$ && $up12 =~ ^[0-9a-f]{12}$ ]]; then
-            say "Not landed: \`$HEAD_REF\` is not a branch the nightly rebase made."
+          # Name: rebase/<tree>/<date>-<old tree tip 12>-<upstream tip 12>.
+          rest=${HEAD_REF#"rebase/${BASE//\//-}/"}
+          IFS=- read -r _date old12 up12 extra <<<"$rest"
+          if [ -n "${extra:-}" ] || ! [[ $old12 =~ ^[0-9a-f]{12}$ && $up12 =~ ^[0-9a-f]{12}$ ]]; then
+            say "Not landed: \`$HEAD_REF\` is not a branch the nightly automation made."
             exit 1
           fi
 
           origin="https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          cur=$(git ls-remote "$origin" "refs/heads/$DOWNSTREAM" | cut -f1)
+          cur=$(git ls-remote "$origin" "refs/heads/$BASE" | cut -f1)
+          # A dispatch and a scheduled run can both pick the same approval.
+          if [ "$cur" = "$HEAD_SHA" ]; then
+            echo "\`$BASE\` is already \`${HEAD_SHA:0:12}\`."
+            exit 0
+          fi
           if [ "${cur:0:12}" != "$old12" ]; then
-            say "Not landed: \`$DOWNSTREAM\` has moved to \`${cur:0:12}\` since this rebase of \`$old12\` was made. Tonight's run will rebase the new tip; this pull request will be closed as superseded."
+            say "Not landed: \`$BASE\` has moved to \`${cur:0:12}\` since this branch was made from \`$old12\`. Tonight's run starts from the new tip; this pull request will be closed as superseded."
             exit 1
           fi
 
+          # Both commits are already on GitHub, so this needs neither the
+          # kernel's history nor its files, only the two commit objects to
+          # name in the push.
           git init -q work && cd work
-          git fetch -q --no-tags "$origin" "$HEAD_SHA" "$cur"
-          backup="backup/edera-4.22-pre-rebase-$(date -u +%Y%m%d)-$old12"
-          git push "$origin" "$cur:refs/heads/$backup"
-          git push --force-with-lease="refs/heads/$DOWNSTREAM:$cur" "$origin" "$HEAD_SHA:refs/heads/$DOWNSTREAM"
-          now=$(git ls-remote "$origin" "refs/heads/$DOWNSTREAM" | cut -f1)
+          git fetch -q --no-tags --depth=1 --filter=tree:0 "$origin" "$HEAD_SHA" "$cur"
+
+          # Created through the API, and before the tree moves: a push from
+          # this shallow clone is refused once the old tip is unreferenced.
+          backup="backup/${BASE//\//-}-pre-rebase-$(date -u +%Y%m%d)-$old12"
+          # An earlier attempt that failed after this step left the same ref.
+          if ! GH_TOKEN=$APP_TOKEN gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/heads/$backup" -f sha="$cur" >/dev/null; then
+            have=$(GH_TOKEN=$APP_TOKEN gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$backup" -q .object.sha) || have=
+            if [ "$have" != "$cur" ]; then
+              echo "::error::Could not create \`$backup\` at \`$cur\`, and it is not already there (found '${have}')."
+              exit 1
+            fi
+          fi
+
+          git push --force-with-lease="refs/heads/$BASE:$cur" "$origin" "$HEAD_SHA:refs/heads/$BASE"
+          now=$(git ls-remote "$origin" "refs/heads/$BASE" | cut -f1)
           if [ "$now" != "$HEAD_SHA" ]; then
-            say "Push reported success but \`$DOWNSTREAM\` is \`${now:0:12}\`, not \`${HEAD_SHA:0:12}\`. Check the run log."
+            say "Push reported success but \`$BASE\` is \`${now:0:12}\`, not \`${HEAD_SHA:0:12}\`. Check the run log."
             exit 1
           fi
-          say "Landed by @$APPROVER's approval: \`$DOWNSTREAM\` is now \`${HEAD_SHA:0:12}\` (was \`${cur:0:12}\`, kept as \`$backup\`)."
+          say "Landed by @$APPROVER's approval: \`$BASE\` is now \`${HEAD_SHA:0:12}\` (was \`${cur:0:12}\`, kept as \`$backup\`)."
           git push "$origin" --delete "$HEAD_REF" || true
