@@ -17,6 +17,7 @@ SUBDIRS-y += rangeset
 SUBDIRS-y += resource
 SUBDIRS-y += vpci
 SUBDIRS-y += vtd-qinval
+SUBDIRS-y += vwfi
 SUBDIRS-y += xenstore
 
 # The Arm ACPI tests build code that runs only in a 64-bit hypervisor, so they

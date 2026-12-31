@@ -36,6 +36,7 @@ PERFCOUNTER(vpsci_features,            "vpsci: features")
 PERFCOUNTER(vpsci_system_suspend,      "vpsci: system_suspend")
 
 PERFCOUNTER(vcpu_kick,                 "vcpu: notify other vcpu")
+PERFCOUNTER(vwfi_spin_event,           "vwfi: event while spinning")
 
 PERFCOUNTER(vgicd_reads,                "vgicd: read")
 PERFCOUNTER(vgicd_writes,               "vgicd: write")

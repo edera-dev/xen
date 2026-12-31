@@ -34,6 +34,7 @@
 #include <asm/vpci.h>
 #include <asm/vpsci.h>
 #include <asm/vtimer.h>
+#include <asm/vwfi.h>
 
 #include "vuart.h"
 
@@ -1223,6 +1224,9 @@ void vcpu_update_evtchn_irq(struct vcpu *v)
  */
 void vcpu_block_unless_event_pending(struct vcpu *v)
 {
+    if ( vwfi_spin(v) )
+        return;
+
     vcpu_block();
     if ( local_events_need_delivery_nomask() )
         vcpu_unblock(current);
@@ -1233,7 +1237,8 @@ void vcpu_kick(struct vcpu *v)
     bool running = v->is_running;
 
     vcpu_unblock(v);
-    if ( running && v != current )
+    /* v may be current: an interrupt can come in while it spins. */
+    if ( running && !vwfi_kick(v) && v != current )
     {
         perfc_incr(vcpu_kick);
         smp_send_event_check_mask(cpumask_of(v->processor));

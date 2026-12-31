@@ -43,6 +43,7 @@
 #include <asm/traps.h>
 #include <asm/vgic.h>
 #include <asm/vtimer.h>
+#include <asm/vwfi.h>
 
 /*
  * partial_emulation: If true, partial emulation for system/coprocessor
@@ -2313,6 +2314,8 @@ void asmlinkage leave_hypervisor_to_guest(void)
     while ( check_for_vcpu_work() )
         check_for_pcpu_work();
     check_for_pcpu_work();
+
+    vwfi_update_wfe_trap(current);
 
     vgic_sync_to_lrs();
 

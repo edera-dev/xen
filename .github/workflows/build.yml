@@ -22,7 +22,8 @@ name: Build
 # only through UEFI and ACPI. It boots the two debug builds on one of them.
 # It boots the arm64 build and the two debug builds once more with Xen's
 # console on a PCI UART, as on Graviton, which needs a QEMU built with the
-# patches in .github/boot/qemu.
+# patches in .github/boot/qemu. That QEMU also boots arm64-debug with a dom0
+# whose vCPUs share CPUs.
 #
 # It also boots the x86_64 build with each XTF test in .github/xtf as dom0.
 #
@@ -185,7 +186,8 @@ jobs:
         # directory in .github/boot/cases, whose cases the job boots in turn.
         # build names the build to boot, arm64 unless it is given. qemu:
         # patched boots with the QEMU that .github/boot/qemu builds, for the
-        # cases that use the machine options its patches add.
+        # cases that use the machine options its patches add, and for
+        # vwfi-spin-us, as the older QEMU in Ubuntu never traps a WFE.
         include:
           - machine: graviton3
           - machine: graviton4
@@ -212,6 +214,10 @@ jobs:
           - machine: graviton4
             cases: spcr-pci-uart
             build: arm64-vpci-debug
+            qemu: patched
+          - machine: graviton4
+            cases: vwfi-spin-us
+            build: arm64-debug
             qemu: patched
     name: boot (${{ matrix.build || 'arm64' }}, ${{ matrix.machine }}${{ matrix.cases && format(', {0}', matrix.cases) || '' }})
     env:

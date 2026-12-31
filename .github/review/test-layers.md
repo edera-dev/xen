@@ -150,6 +150,18 @@ upstream code.
   vuart. Each case lays out a configuration space in memory. It does not
   cover a hardware domain without a vuart, or several host bridges in one
   MCFG window.
+- `tools/tests/vwfi` covers `xen/arch/arm/vwfi.c`, what a vCPU does with its
+  CPU while it waits for a lock (WFE) or for an interrupt (WFI). WFE must be
+  trapped unless no other unit waits for the CPU, and never with
+  `vwfi=native`. How long a vCPU spins before it blocks must follow from its
+  last waits. It must stop when that time is up and at a softirq, and not spin
+  at all if it may not or with `vwfi=native`. An event and the kick for it are
+  tried before every step of the spin, and the vCPU must find the event, soon
+  after the kick, or have an IPI sent. The scheduler is a stand-in, so it does
+  not cover how Credit2 tells whether another unit waits, how the CPUs learn
+  that one starts to, or that a unit that wakes up gets a CPU that is only
+  spun on, which the `vwfi-spin-us` boot cases run. The test runs on one CPU
+  and steps in as the other one, so it does not cover memory ordering.
 
 ## Boot tests
 
@@ -203,7 +215,16 @@ boot the debug one. `spcr-pci-uart` covers Xen hiding its PCI console from
 dom0 behind a read-only port, which drops dom0's writes, with the console's
 register page empty but for the vuart; keeping the console visible when it is
 one of several functions; and hiding it on the root bus, where it has no
-port.
+port. `vwfi-spin-us` covers an interrupt ending the spin of the vCPU that it is
+for, by how long a byte takes to go back and forth between two vCPUs. It covers
+a vCPU that waits with WFE letting another one run on its CPU, by how long it
+takes to interrupt all other vCPUs from one that shares its CPU. It also covers
+a dom0 with more vCPUs than Xen has CPUs: Credit2 has to tell the CPUs when a
+vCPU starts to wait, and to give it one whose vCPU only spins. A crash or a
+failed assertion there fails the case, and so does a boot in which no vCPU had
+to wait. A vCPU that has to wait for the end of another one's spin does not, as
+every spin ends by itself. The cases boot the debug build, on the QEMU built for
+`spcr-pci-uart`, as Ubuntu's never traps a WFE.
 
 What the boots do not reach:
 

@@ -74,9 +74,17 @@ if [ -n "$case" ]; then
     . "$HERE/cases/$case.sh"
 fi
 cores=$((cpus / sockets))
+online=$cpus
+if [[ $xen_options =~ maxcpus=([0-9]+) ]]; then
+    online=${BASH_REMATCH[1]}
+fi
+dom0_vcpus=$online
+if [[ $xen_options =~ dom0_max_vcpus=([0-9]+) ]]; then
+    dom0_vcpus=${BASH_REMATCH[1]}
+fi
 expect+=(
-    "^\(XEN\) Brought up $cpus CPUs"
-    "smp: Brought up [0-9]+ nodes?, $cpus CPUs"
+    "^\(XEN\) Brought up $online CPUs"
+    "smp: Brought up [0-9]+ nodes?, $dom0_vcpus CPUs"
     # dom0 has an IORT, without which its PCI MSIs have no route to the ITS.
     '^\[ *[0-9.]+\] ACPI: IORT '
 )
