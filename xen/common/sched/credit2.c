@@ -1582,6 +1582,40 @@ static s_time_t tickle_score(const struct scheduler *ops, s_time_t now,
 }
 
 /*
+ * svc is left waiting in the runqueue.  Cpus that could run it, but were last
+ * scheduled when nobody was waiting, have to know.
+ */
+static void announce_waiting_unit(const struct csched2_runqueue_data *rqd,
+                                  const struct csched2_unit *svc)
+{
+    unsigned int i;
+    cpumask_t mask;
+
+    if ( !IS_ENABLED(CONFIG_ARM) )
+        return;
+
+    cpumask_clear(&mask);
+
+    for_each_cpu ( i, &rqd->active )
+    {
+        struct sched_unit *curr = curr_on_cpu(i);
+
+        if ( !curr->nobody_waiting ||
+             !cpumask_test_cpu(i, svc->unit->cpu_hard_affinity) )
+            continue;
+
+        write_atomic(&curr->nobody_waiting, false);
+
+        if ( i != smp_processor_id() )
+            __cpumask_set_cpu(i, &mask);
+    }
+
+    /* They look at it on their way back to the guest. */
+    if ( !cpumask_empty(&mask) )
+        smp_send_event_check_mask(&mask);
+}
+
+/*
  * Check what processor it is best to 'wake', for picking up an unit that has
  * just been put (back) in the runqueue. Logic is as follows:
  *  1. if there are idle processors in the runq, wake one of them;
@@ -1751,6 +1785,7 @@ runq_tickle(const struct scheduler *ops, struct csched2_unit *new, s_time_t now)
     if ( ipid == -1 )
     {
         SCHED_STAT_CRANK(tickled_no_cpu);
+        announce_waiting_unit(rqd, new);
         return;
     }
 
@@ -3585,6 +3620,29 @@ runq_candidate(struct csched2_runqueue_data *rqd,
 }
 
 /*
+ * Would nobody else run on cpu if the unit just picked for it gave way?
+ *
+ * A preempted scurr is waiting too, but only joins the runqueue once it has
+ * been switched out.
+ */
+static bool runq_nobody_waiting(const struct csched2_runqueue_data *rqd,
+                                const struct csched2_unit *scurr, int cpu)
+{
+    const struct csched2_unit *svc;
+
+    if ( test_bit(__CSFLAG_delayed_runq_add, &scurr->flags) )
+        return false;
+
+    list_for_each_entry ( svc, &rqd->runq, runq_elem )
+        if ( unit_runnable(svc->unit) &&
+             cpumask_test_cpu(cpu, svc->unit->cpu_hard_affinity) &&
+             !deferred_to_tickled(rqd, svc, cpu) )
+            return false;
+
+    return true;
+}
+
+/*
  * This function is in the critical path. It is designed to be simple and
  * fast for the common case.
  */
@@ -3750,6 +3808,11 @@ static void cf_check csched2_schedule(
             SCHED_STAT_CRANK(migrated);
             migrated = true;
         }
+
+        /* Only Arm has a use for this. */
+        if ( IS_ENABLED(CONFIG_ARM) )
+            snext->unit->nobody_waiting = runq_nobody_waiting(rqd, scurr,
+                                                              sched_cpu);
     }
     else
     {
@@ -3774,6 +3837,19 @@ static void cf_check csched2_schedule(
         /* Make sure avgload gets updated periodically even
          * if there's no activity */
         update_load(ops, rqd, NULL, 0, now);
+    }
+
+    /*
+     * This cpu was tickled to pick up an unit.  If that is still waiting, the
+     * other cpus don't know about it yet.
+     */
+    if ( IS_ENABLED(CONFIG_ARM) && tickled )
+    {
+        const struct csched2_unit *svc;
+
+        list_for_each_entry ( svc, &rqd->runq, runq_elem )
+            if ( svc->tickled_cpu == sched_cpu && unit_runnable(svc->unit) )
+                announce_waiting_unit(rqd, svc);
     }
 
     /*

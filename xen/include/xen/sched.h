@@ -327,6 +327,11 @@ struct sched_unit {
     bool                   soft_aff_effective;
     /* Item has been migrated to other cpu(s). */
     bool                   migrated;
+    /*
+     * No other unit is waiting for the cpu(s), so nobody gains from the vcpu(s)
+     * yielding.  False if the scheduler doesn't track this.
+     */
+    bool                   nobody_waiting;
 
     /* Last time unit got (de-)scheduled. */
     uint64_t               state_entry_time;
