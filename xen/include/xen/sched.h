@@ -231,6 +231,12 @@ struct vcpu
 #define VCPU_AFFINITY_OVERRIDE    0x01
 #define VCPU_AFFINITY_WAIT        0x02
 
+    /*
+     * Spinning in Xen until there is an event.  Whoever sends one clears this,
+     * and doesn't have to send an IPI as well.
+     */
+    bool             spinning;
+
     /* A hypercall has been preempted. */
     bool             hcall_preempted;
 #ifdef CONFIG_COMPAT
@@ -332,6 +338,11 @@ struct sched_unit {
      * yielding.  False if the scheduler doesn't track this.
      */
     bool                   nobody_waiting;
+    /*
+     * The vcpu(s) may spin in Xen until there is an event: nobody is waiting,
+     * and there is no cap that the time would be taken from.
+     */
+    bool                   may_spin;
 
     /* Last time unit got (de-)scheduled. */
     uint64_t               state_entry_time;

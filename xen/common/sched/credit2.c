@@ -1582,6 +1582,33 @@ static s_time_t tickle_score(const struct scheduler *ops, s_time_t now,
 }
 
 /*
+ * Look for a cpu in affinity, preferably the given one, whose unit only spins
+ * until there is something to do.  Only Arm does that, and an unit is one vcpu
+ * there.
+ */
+static unsigned int find_spinning_cpu(const struct csched2_runqueue_data *rqd,
+                                      const cpumask_t *affinity,
+                                      unsigned int cpu)
+{
+    unsigned int i, spinning = nr_cpu_ids;
+
+    if ( !IS_ENABLED(CONFIG_ARM) )
+        return spinning;
+
+    for_each_cpu ( i, &rqd->active )
+        if ( cpumask_test_cpu(i, affinity) &&
+             !cpumask_test_cpu(i, &rqd->tickled) &&
+             read_atomic(&curr_on_cpu(i)->vcpu_list->spinning) )
+        {
+            spinning = i;
+            if ( i == cpu )
+                break;
+        }
+
+    return spinning;
+}
+
+/*
  * svc is left waiting in the runqueue.  Cpus that could run it, but were last
  * scheduled when nobody was waiting, have to know.
  */
@@ -1605,6 +1632,7 @@ static void announce_waiting_unit(const struct csched2_runqueue_data *rqd,
             continue;
 
         write_atomic(&curr->nobody_waiting, false);
+        write_atomic(&curr->may_spin, false);
 
         if ( i != smp_processor_id() )
             __cpumask_set_cpu(i, &mask);
@@ -1618,7 +1646,8 @@ static void announce_waiting_unit(const struct csched2_runqueue_data *rqd,
 /*
  * Check what processor it is best to 'wake', for picking up an unit that has
  * just been put (back) in the runqueue. Logic is as follows:
- *  1. if there are idle processors in the runq, wake one of them;
+ *  1. if there are idle processors in the runq, wake one of them, or else
+ *     one whose unit only spins until there is something to do;
  *  2. if there aren't idle processor, check the one were the unit was
  *     running before to see if we can preempt what's running there now
  *     (and hence doing just one migration);
@@ -1724,6 +1753,15 @@ runq_tickle(const struct scheduler *ops, struct csched2_unit *new, s_time_t now)
         if ( i < nr_cpu_ids )
         {
             SCHED_STAT_CRANK(tickled_idle_cpu);
+            ipid = i;
+            goto tickle;
+        }
+
+        /* A cpu whose unit only spins is as good as an idle one. */
+        i = find_spinning_cpu(rqd, cpumask_scratch_cpu(cpu), cpu);
+        if ( i < nr_cpu_ids )
+        {
+            SCHED_STAT_CRANK(tickled_spinning_cpu);
             ipid = i;
             goto tickle;
         }
@@ -3809,10 +3847,14 @@ static void cf_check csched2_schedule(
             migrated = true;
         }
 
-        /* Only Arm has a use for this. */
+        /* Only Arm has a use for these, see vwfi.c. */
         if ( IS_ENABLED(CONFIG_ARM) )
+        {
             snext->unit->nobody_waiting = runq_nobody_waiting(rqd, scurr,
                                                               sched_cpu);
+            snext->unit->may_spin = snext->unit->nobody_waiting &&
+                                    !has_cap(snext);
+        }
     }
     else
     {
