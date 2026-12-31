@@ -21,6 +21,7 @@
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
  *
  */
+#ifdef __XEN__
 #include <xen/init.h>
 #include <xen/lib.h>
 #include <xen/types.h>
@@ -28,6 +29,7 @@
 #include <xen/acpi.h>
 #include <xen/numa.h>
 #include <acpi/acmacros.h>
+#endif /* __XEN__ */
 
 #define ACPI_NUMA	0x80000000
 #define _COMPONENT	ACPI_NUMA

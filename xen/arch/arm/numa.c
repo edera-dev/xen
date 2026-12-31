@@ -4,6 +4,7 @@
  * with a device tree has a single node.
  */
 
+#ifdef __XEN__
 #include <xen/acpi.h>
 #include <xen/bootinfo.h>
 #include <xen/init.h>
@@ -13,6 +14,7 @@
 #include <xen/pfn.h>
 
 #include <asm/setup.h>
+#endif /* __XEN__ */
 
 int8_t __ro_after_init acpi_numa;
 

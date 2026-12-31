@@ -4,11 +4,13 @@
  * SRAT, and the distances between the nodes from the SLIT.
  */
 
+#ifdef __XEN__
 #include <xen/acpi.h>
 #include <xen/init.h>
 #include <xen/lib.h>
 #include <xen/mm.h>
 #include <xen/numa.h>
+#endif /* __XEN__ */
 
 /* The proximity domain of each node, in the order the SRAT names them. */
 static unsigned int __ro_after_init node_pxm[MAX_NUMNODES];

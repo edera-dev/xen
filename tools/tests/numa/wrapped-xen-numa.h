@@ -58,8 +58,10 @@
 #define ASSERT assert
 #define ASSERT_UNREACHABLE() assert(0)
 
+#ifndef CONFIG_ARM
 /* For the purposes of the testing assume arch NID == Xen NID. */
 #define numa_node_to_arch_nid(n) (n)
+#endif
 
 typedef uint64_t paddr_t;
 #define PRIpaddr "016" PRIx64
@@ -157,6 +159,7 @@ static inline void panic(const char *msg)
     abort();
 }
 
+#ifndef CONFIG_ARM
 /* Dummy implementations to satisfy the build. */
 static inline bool arch_numa_disabled(void)
 {
@@ -169,6 +172,7 @@ static inline bool arch_numa_unavailable(void)
 {
     return false;
 }
+#endif
 
 static paddr_t mem_hotplug;
 static unsigned int __read_mostly nr_cpu_ids = NR_CPUS;

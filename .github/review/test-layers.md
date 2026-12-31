@@ -43,8 +43,9 @@ an `edera/**` branch, on x86_64 and arm64 runners. It runs every directory in
 - on arm64, the x86-only `cpu-policy`, `tsx` and `x86_emulator`.
 
 A new test directory runs with no change to the workflow. Each test compiles
-one hypervisor source file into a host program with a small harness, so it
-covers the logic of that file, not how the hypervisor uses it.
+hypervisor source files, most often one, into a host program with a small
+harness, so it covers the logic of those files, not how the hypervisor uses
+them.
 
 The tests below cover downstream code, and the rest are upstream's tests of
 upstream code.
@@ -117,6 +118,15 @@ upstream code.
 - `tools/tests/log-q16` covers the fixed-point logarithms in
   `xen/lib/log-q16.c` that `dom0_mem=ln` sizes dom0 with, but not the parsing
   of `dom0_mem` or the sizing curve itself.
+- `tools/tests/numa/test-srat.c` covers how Xen on Arm takes its NUMA nodes
+  from the SRAT and SLIT, built from `xen/arch/arm/numa.c`,
+  `xen/arch/arm/acpi/srat.c`, `xen/drivers/acpi/numa.c` and
+  `xen/common/numa.c`. RAM and CPUs must be on the node that the SRAT gives
+  them. A SRAT that leaves out RAM, puts RAM on two nodes or cuts an entry
+  short must give a single node, and a bad SLIT must cost only the distances.
+  It does not cover `xen/drivers/acpi/tables.c`, which finds and walks the
+  tables, the limits on nodes, ranges and CPUs, or the MADT that gives each
+  CPU its UID.
 - `tools/tests/pci-sbdf` covers `PCI_SBDF()` and `pci_sbdf_t`, taken from
   `xen/include/xen/pci.h` as they are. Each of the macro's three forms must
   give the same SBDF and fields for segments from 0 to 0xffff, and the test
