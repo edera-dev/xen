@@ -352,6 +352,9 @@ void asmlinkage __init noreturn start_xen(unsigned long fdt_paddr)
     /* Parse the ACPI tables for possible boot-time configuration */
     acpi_boot_table_init();
 
+    /* RAM needs a node before end_boot_allocator() gives it to the heap. */
+    numa_init();
+
     end_boot_allocator();
 
     /*

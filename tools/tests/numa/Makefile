@@ -1,7 +1,7 @@
 XEN_ROOT=$(CURDIR)/../../..
 include $(XEN_ROOT)/tools/Rules.mk
 
-TARGETS := test-numa
+TARGETS := test-numa test-srat
 
 .PHONY: all
 all: $(TARGETS)
@@ -40,7 +40,10 @@ numa.h: $(XEN_ROOT)/xen/include/xen/numa.h
 CFLAGS += -D__XEN_TOOLS__
 CFLAGS += $(CFLAGS_xeninclude)
 
-test-numa: test-numa.c numa.h
+# tools/include has the headers under acpi/ only after it is built.
+test-srat: CFLAGS += -I$(XEN_ROOT)/xen/include
+
+$(TARGETS): %: %.c numa.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(APPEND_CFLAGS)
 
 -include $(DEPS_INCLUDE)

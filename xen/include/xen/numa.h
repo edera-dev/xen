@@ -146,6 +146,9 @@ extern void numa_set_processor_nodes_parsed(nodeid_t node);
 #define cpu_to_node(cpu) 0
 #define node_to_cpumask(node)   cpu_online_map
 
+static inline void numa_add_cpu(unsigned int cpu) {}
+static inline void clear_node_cpumask(unsigned int cpu) {}
+
 #define arch_want_default_dmazone() false
 
 extern mfn_t first_valid_mfn;

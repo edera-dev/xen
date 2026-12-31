@@ -276,8 +276,8 @@ Deviations related to MISRA C:2012 Rules:
      - Tagged as `deliberate` for ECLAIR.
 
    * - R8.4
-     - first_valid_mfn is defined in this way because the current lack of NUMA
-       support in Arm and PPC requires it.
+     - first_valid_mfn is defined in this way because builds without NUMA
+       support require it.
      - Tagged as `deliberate` for ECLAIR.
 
    * - R8.6

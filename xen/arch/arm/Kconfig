@@ -83,7 +83,7 @@ choice
 config MMU
 	bool "MMU"
 	select ARCH_PAGING_MEMPOOL
-	select HAS_LLC_COLORING if !NUMA && ARM_64
+	select HAS_LLC_COLORING if ARM_64
 	select HAS_PMAP
 	select HAS_VMAP
 	select HAS_PASSTHROUGH
@@ -113,6 +113,18 @@ config ACPI
 	  Xen only uses ACPI when the platform supplies no device tree, or when
 	  acpi=force is given on the command line, so building this in does not
 	  change the behaviour of a device tree platform.
+
+config ARM_ACPI_NUMA
+	bool "NUMA support on ACPI hosts"
+	depends on ACPI && !LLC_COLORING
+	default y
+	select ACPI_NUMA
+	help
+	  Read from the ACPI SRAT and SLIT which CPUs and which memory belong to
+	  each socket, so that a domain can be kept on one of them. Without this,
+	  Xen reports a host with several sockets as a single NUMA node.
+
+	  Not available together with cache coloring.
 
 config ARM_EFI
 	bool "UEFI boot service support"

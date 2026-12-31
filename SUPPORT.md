@@ -505,6 +505,7 @@ on embedded platforms and the x86 PV shim.
 Enables NUMA aware scheduling in Xen
 
     Status, x86: Supported
+    Status, Arm64: Experimental
 
 ## Scalability
 

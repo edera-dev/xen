@@ -21,6 +21,7 @@
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
  *
  */
+#ifdef __XEN__
 #include <xen/init.h>
 #include <xen/lib.h>
 #include <xen/types.h>
@@ -28,6 +29,7 @@
 #include <xen/acpi.h>
 #include <xen/numa.h>
 #include <acpi/acmacros.h>
+#endif /* __XEN__ */
 
 #define ACPI_NUMA	0x80000000
 #define _COMPONENT	ACPI_NUMA
@@ -120,6 +122,7 @@ static int __init cf_check acpi_parse_slit(struct acpi_table_header *table)
 	return 0;
 }
 
+#ifdef CONFIG_X86
 static int __init cf_check
 acpi_parse_x2apic_affinity(struct acpi_subtable_header *header,
 			   const unsigned long end)
@@ -156,6 +159,25 @@ acpi_parse_processor_affinity(struct acpi_subtable_header *header,
 
 	return 0;
 }
+#endif /* CONFIG_X86 */
+
+#ifdef CONFIG_ARM
+static int __init cf_check
+acpi_parse_gicc_affinity(struct acpi_subtable_header *header,
+			 const unsigned long end)
+{
+	const struct acpi_srat_gicc_affinity *processor_affinity
+		= container_of(header, struct acpi_srat_gicc_affinity, header);
+
+	if (!header || (unsigned long)(processor_affinity + 1) > end)
+		return -EINVAL;
+
+	/* let architecture-dependent part to do it */
+	acpi_numa_gicc_affinity_init(processor_affinity);
+
+	return 0;
+}
+#endif /* CONFIG_ARM */
 
 static int __init cf_check
 acpi_parse_memory_affinity(struct acpi_subtable_header *header,
@@ -166,6 +188,12 @@ acpi_parse_memory_affinity(struct acpi_subtable_header *header,
 
 	if (!header)
 		return -EINVAL;
+
+	/* The table's length may end it in the middle of its last entry. */
+	if ((unsigned long)(memory_affinity + 1) > end) {
+		numa_fw_bad();
+		return -EINVAL;
+	}
 
 	acpi_table_print_srat_entry(header);
 
@@ -198,10 +226,18 @@ int __init acpi_numa_init(void)
 {
 	/* SRAT: Static Resource Affinity Table */
 	if (!acpi_table_parse(ACPI_SIG_SRAT, acpi_parse_srat)) {
+#ifdef CONFIG_X86
 		acpi_table_parse_srat(ACPI_SRAT_TYPE_X2APIC_CPU_AFFINITY,
 				      acpi_parse_x2apic_affinity, 0);
 		acpi_table_parse_srat(ACPI_SRAT_TYPE_CPU_AFFINITY,
 				      acpi_parse_processor_affinity, 0);
+#endif
+#ifdef CONFIG_ARM
+		/* The CPUs after an entry that ends the walk have no node. */
+		if (acpi_table_parse_srat(ACPI_SRAT_TYPE_GICC_AFFINITY,
+					  acpi_parse_gicc_affinity, 0) < 0)
+			numa_fw_bad();
+#endif
 		acpi_table_parse_srat(ACPI_SRAT_TYPE_MEMORY_AFFINITY,
 				      acpi_parse_memory_affinity,
 				      NR_NODE_MEMBLKS);

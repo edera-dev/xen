@@ -240,6 +240,36 @@ fail:
 }
 
 /*
+ * Bank 0 goes on the first NUMA node with room for it, to be as low as
+ * possible, and the nodes take turns after that. Each request names its node:
+ * the allocator otherwise prefers scrubbed memory on any of them, and so could
+ * return the pages that insert_11_bank() has just refused.
+ */
+static bool __init allocate_11_bank(struct domain *d,
+                                    struct kernel_info *kinfo,
+                                    unsigned int order, unsigned int memflags)
+{
+    unsigned int first = first_node(node_online_map), node;
+
+    if ( kernel_info_get_mem(kinfo)->nr_banks )
+        first = cycle_node(d->last_alloc_node, node_online_map);
+
+    node = first;
+    do {
+        struct page_info *pg = alloc_domheap_pages(d, order,
+                                                   memflags | MEMF_node(node) |
+                                                   MEMF_exact_node);
+
+        if ( pg && insert_11_bank(d, kinfo, pg, order) )
+            return true;
+
+        node = cycle_node(node, node_online_map);
+    } while ( node != first );
+
+    return false;
+}
+
+/*
  * This is all pretty horrible.
  *
  * Requirements:
@@ -279,10 +309,11 @@ fail:
  * can be merged into an existing bank then this is trivial.
  *
  * If the new memory is before the first bank (and cannot be merged into it)
- * and is at least 128M then we allow it, otherwise we give up. Since the
- * allocator prefers to allocate high addresses first and the first bank has
- * already been allocated to be as low as possible this likely means we
- * wouldn't have been able to allocate much more memory anyway.
+ * and is at least 128M then we allow it, otherwise we try the other NUMA
+ * nodes, then smaller sizes, and then give up. Since the allocator prefers to
+ * allocate high addresses first and the first bank has already been allocated
+ * to be as low as possible this likely means we wouldn't have been able to
+ * allocate much more memory anyway.
  *
  * Otherwise we insert a new bank. If we've reached MAX_NR_BANKS then
  * we give up.
@@ -301,7 +332,6 @@ static void __init allocate_memory_11(struct domain *d,
         get_order_from_bytes(min_t(paddr_t, kinfo->unassigned_mem, MB(128)));
     const unsigned int min_order = get_order_from_bytes(MB(4));
     struct membanks *mem = kernel_info_get_mem(kinfo);
-    struct page_info *pg;
     unsigned int order = get_allocation_size(kinfo->unassigned_mem);
     unsigned int i;
 
@@ -329,14 +359,8 @@ static void __init allocate_memory_11(struct domain *d,
     {
         for ( bits = order ; bits <= lowmem_bitsize; bits++ )
         {
-            pg = alloc_domheap_pages(d, order, MEMF_bits(bits));
-            if ( pg != NULL )
-            {
-                if ( !insert_11_bank(d, kinfo, pg, order) )
-                    BUG(); /* Cannot fail for first bank */
-
+            if ( allocate_11_bank(d, kinfo, order, MEMF_bits(bits)) )
                 goto got_bank0;
-            }
         }
         order--;
     }
@@ -359,44 +383,25 @@ static void __init allocate_memory_11(struct domain *d,
     order = get_allocation_size(kinfo->unassigned_mem);
     while ( kinfo->unassigned_mem && mem->nr_banks < mem->max_banks )
     {
-        pg = alloc_domheap_pages(d, order,
-                                 lowmem ? MEMF_bits(lowmem_bitsize) : 0);
-        if ( !pg )
+        if ( !allocate_11_bank(d, kinfo, order,
+                               lowmem ? MEMF_bits(lowmem_bitsize) : 0) )
         {
-            order --;
-
-            if ( lowmem && order < min_low_order)
+            /* The last piece may be a single page, whose order is 0. */
+            if ( lowmem && order <= min_low_order )
             {
                 D11PRINT("Failed at min_low_order, allow high allocations\n");
                 order = get_allocation_size(kinfo->unassigned_mem);
                 lowmem = false;
                 continue;
             }
-            if ( order >= min_order )
+            if ( order > min_order )
+            {
+                order--;
                 continue;
+            }
 
             /* No more we can do */
             break;
-        }
-
-        if ( !insert_11_bank(d, kinfo, pg, order) )
-        {
-            if ( mem->nr_banks == mem->max_banks )
-                /* Nothing more we can do. */
-                break;
-
-            if ( lowmem )
-            {
-                D11PRINT("Allocation below bank 0, allow high allocations\n");
-                order = get_allocation_size(kinfo->unassigned_mem);
-                lowmem = false;
-                continue;
-            }
-            else
-            {
-                D11PRINT("Allocation below bank 0\n");
-                break;
-            }
         }
 
         /*
