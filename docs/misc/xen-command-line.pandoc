@@ -3046,7 +3046,26 @@ suboptimal scheduling decisions, but only when the system is
 oversubscribed (i.e., in total there are more vCPUs than pCPUs).
 
 With `trap` and the Credit2 scheduler, Xen only traps WFE while another vcpu
-is waiting for the pcpu.
+is waiting for the pcpu. After a WFI, the guest vcpu may spin for a while
+before Xen blocks it, see `vwfi-spin-us`.
+
+### vwfi-spin-us (arm)
+> `= <integer>`
+
+> Default: `500`
+
+> Can be modified at runtime
+
+The longest, in microseconds, that a guest vcpu spins in Xen after a WFI
+before Xen blocks it. An interrupt that arrives in that time reaches the
+guest sooner, because the vcpu doesn't have to be woken up. How long a vcpu
+spins follows from its last waits: for longer, up to this limit, if they were
+short, and not at all if they took longer than the limit. The vcpu counts as
+running while it spins. 0 disables spinning.
+
+A vcpu only spins while no other vcpu is waiting for the pcpu, and never if
+its domain has a cap. This needs the Credit2 scheduler, and WFI to be trapped
+(see `vwfi`).
 
 ### wallclock (x86)
 > `= auto | xen | cmos | efi`

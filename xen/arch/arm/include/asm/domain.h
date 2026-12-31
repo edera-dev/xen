@@ -225,6 +225,10 @@ struct arch_vcpu
      */
     bool need_flush_to_ram;
 
+    /* How long the vCPU last spun for at most, and when it started to. */
+    s_time_t spin_time;
+    s_time_t wait_start;
+
 }  __cacheline_aligned;
 
 void vcpu_show_registers(struct vcpu *v);
