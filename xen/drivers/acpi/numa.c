@@ -167,6 +167,12 @@ acpi_parse_memory_affinity(struct acpi_subtable_header *header,
 	if (!header)
 		return -EINVAL;
 
+	/* The table's length may end it in the middle of its last entry. */
+	if ((unsigned long)(memory_affinity + 1) > end) {
+		numa_fw_bad();
+		return -EINVAL;
+	}
+
 	acpi_table_print_srat_entry(header);
 
 	/* let architecture-dependent part to do it */
