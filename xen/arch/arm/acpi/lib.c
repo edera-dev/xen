@@ -24,6 +24,8 @@
 #include <xen/acpi.h>
 #include <xen/init.h>
 #include <xen/mm.h>
+#include <xen/pfn.h>
+#include <xen/vmap.h>
 
 #include <asm/fixmap.h>
 
@@ -46,9 +48,22 @@ char *__acpi_map_table(paddr_t phys, unsigned long size)
     if ( (FIXMAP_ADDR(FIX_ACPI_END) + PAGE_SIZE - base) < size )
         return NULL;
 
-    /* With the fixmap, we can only map one region at the time */
+    /*
+     * With the fixmap, we can only map one region at the time, and the FADT
+     * keeps it. Any table read after that needs a mapping of its own.
+     */
     if ( fixmap_inuse )
-        return NULL;
+    {
+        char *ptr;
+
+        /* The size is what the table says, and the header is always read. */
+        if ( size < sizeof(struct acpi_table_header) )
+            return NULL;
+
+        ptr = vmap_contig(maddr_to_mfn(phys), PFN_UP(offset + size));
+
+        return ptr ? ptr + offset : NULL;
+    }
 
     fixmap_inuse = true;
 
@@ -71,10 +86,13 @@ bool __acpi_unmap_table(const void *ptr, unsigned long size)
     vaddr_t vaddr = (vaddr_t)ptr;
     unsigned int idx;
 
-    /* We are only handling fixmap address in the arch code */
+    /* Anything outside the fixmap was mapped with vmap. */
     if ( (vaddr < FIXMAP_ADDR(FIX_ACPI_BEGIN)) ||
          (vaddr >= (FIXMAP_ADDR(FIX_ACPI_END) + PAGE_SIZE)) )
-        return false;
+    {
+        vunmap((void *)(vaddr & PAGE_MASK));
+        return true;
+    }
 
     /*
      * __acpi_map_table() will always return a pointer in the first page
