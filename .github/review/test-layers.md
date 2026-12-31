@@ -150,6 +150,18 @@ upstream code.
   vuart. Each case lays out a configuration space in memory. It does not
   cover a hardware domain without a vuart, or several host bridges in one
   MCFG window.
+- `tools/tests/vwfi` covers `xen/arch/arm/vwfi.c`, what a vCPU does with its
+  CPU while it waits for a lock (WFE) or for an interrupt (WFI). WFE must be
+  trapped unless no other unit waits for the CPU, and never with
+  `vwfi=native`. How long a vCPU spins before it blocks must follow from its
+  last waits. It must stop when that time is up and at a softirq, and not spin
+  at all if it may not or with `vwfi=native`. An event and the kick for it are
+  tried before every step of the spin, and the vCPU must find the event, soon
+  after the kick, or have an IPI sent. The scheduler is a stand-in, so it does
+  not cover how Credit2 tells whether another unit waits, how the CPUs learn
+  that one starts to, or that a unit that wakes up gets a CPU that is only
+  spun on. The test runs on one CPU and steps in as the other one, so it does
+  not cover memory ordering.
 
 ## Boot tests
 
