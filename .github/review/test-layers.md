@@ -160,8 +160,8 @@ upstream code.
   after the kick, or have an IPI sent. The scheduler is a stand-in, so it does
   not cover how Credit2 tells whether another unit waits, how the CPUs learn
   that one starts to, or that a unit that wakes up gets a CPU that is only
-  spun on. The test runs on one CPU and steps in as the other one, so it does
-  not cover memory ordering.
+  spun on, which the `vwfi-spin-us` boot case runs. The test runs on one CPU
+  and steps in as the other one, so it does not cover memory ordering.
 
 ## Boot tests
 
@@ -215,7 +215,12 @@ boot the debug one. `spcr-pci-uart` covers Xen hiding its PCI console from
 dom0 behind a read-only port, which drops dom0's writes, with the console's
 register page empty but for the vuart; keeping the console visible when it is
 one of several functions; and hiding it on the root bus, where it has no
-port.
+port. `vwfi-spin-us` covers a dom0 with more vCPUs than Xen has CPUs, in the
+debug build: Credit2 has to tell the CPUs when a vCPU starts to wait, and to
+give it one whose vCPU only spins. A crash or a failed assertion there fails the
+case, and so does a boot in which no vCPU had to wait. A vCPU that waits for
+longer than it should does not, as every spin ends by itself. It boots on the
+QEMU built for `spcr-pci-uart`, as Ubuntu's never traps a WFE.
 
 What the boots do not reach:
 
