@@ -3379,6 +3379,17 @@ csched2_runtime(const struct scheduler *ops, int cpu,
 }
 
 /*
+ * If an unit is meant to be picked up by another processor, and such
+ * processor has not scheduled yet, it should be left in the runqueue for it.
+ */
+static bool deferred_to_tickled(const struct csched2_runqueue_data *rqd,
+                                const struct csched2_unit *svc, int cpu)
+{
+    return svc->tickled_cpu != -1 && svc->tickled_cpu != cpu &&
+           cpumask_test_cpu(svc->tickled_cpu, &rqd->tickled);
+}
+
+/*
  * Find a candidate.
  */
 static struct csched2_unit *
@@ -3502,12 +3513,7 @@ runq_candidate(struct csched2_runqueue_data *rqd,
         if ( !cpumask_test_cpu(cpu, svc->unit->cpu_hard_affinity) )
             continue;
 
-        /*
-         * If an unit is meant to be picked up by another processor, and such
-         * processor has not scheduled yet, leave it in the runqueue for him.
-         */
-        if ( svc->tickled_cpu != -1 && svc->tickled_cpu != cpu &&
-             cpumask_test_cpu(svc->tickled_cpu, &rqd->tickled) )
+        if ( deferred_to_tickled(rqd, svc, cpu) )
         {
             SCHED_STAT_CRANK(deferred_to_tickled_cpu);
             continue;
