@@ -48,9 +48,11 @@ cpus=4
 memory_mib=2048
 
 # A machine file sets its CPU model and sockets. A case file may change the
-# memory and the Xen command line, which is the one the installer gives arm64
-# hosts, with a dom0_mem that fits these machines.
+# sockets, the memory and the Xen command line, which is the one the installer
+# gives arm64 hosts, with a dom0_mem that fits these machines. The sockets have
+# equal shares of the memory, unless node_mib lists what each one has.
 cpu='' sockets=1
+node_mib=()
 xen_options='console=dtuart acpi=force dom0_mem=1G smp=on dom0_vcpus_pin=on spec-ctrl=ssbd=runtime pci-passthrough=on loglvl=all guest_loglvl=all sync_console'
 # Each is an extended regular expression that some console line must match.
 expect=()
@@ -74,9 +76,13 @@ if [ -n "$case" ]; then
     . "$HERE/cases/$case.sh"
 fi
 cores=$((cpus / sockets))
+online=$cpus
+if [[ $xen_options =~ maxcpus=([0-9]+) ]]; then
+    online=${BASH_REMATCH[1]}
+fi
 expect+=(
-    "^\(XEN\) Brought up $cpus CPUs"
-    "smp: Brought up [0-9]+ nodes?, $cpus CPUs"
+    "^\(XEN\) Brought up $online CPUs?"
+    "smp: Brought up [0-9]+ nodes?, $online CPUs?"
     # dom0 has an IORT, without which its PCI MSIs have no route to the ITS.
     '^\[ *[0-9.]+\] ACPI: IORT '
 )
@@ -112,13 +118,12 @@ EOF
 
 cp "$FIRMWARE/AAVMF_VARS.fd" "$out/vars.fd"
 
-# Each socket is a NUMA node with an equal share of the memory, which QEMU
-# describes to the firmware in an SRAT.
+# Each socket is a NUMA node, which QEMU describes to the firmware in an SRAT.
 numa=()
 if [ "$sockets" -gt 1 ]; then
     for ((s = 0; s < sockets; s++)); do
         numa+=(
-            -object "memory-backend-ram,id=mem$s,size=$((memory_mib / sockets))M"
+            -object "memory-backend-ram,id=mem$s,size=${node_mib[s]:-$((memory_mib / sockets))}M"
             -numa "node,nodeid=$s,cpus=$((s * cores))-$((s * cores + cores - 1)),memdev=mem$s"
         )
     done

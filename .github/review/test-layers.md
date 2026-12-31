@@ -172,10 +172,10 @@ crash or on a `WARN()` in Xen or dom0, when dom0 gets no IORT from Xen, and
 when dom0 does not run init to the end. A warning that is only a log message
 does not fail it.
 
-The job also boots the debug build on the graviton4 machine, where a failed
-ASSERT or a report from UBSAN fails the boot. That build leaves out UBSAN's
-alignment check: ACPICA reads misaligned XSDT entries on purpose, and arm64
-handles misaligned loads.
+The job also boots the debug build on the graviton4 and graviton4-numa
+machines, where a failed ASSERT or a report from UBSAN fails the boot. That
+build leaves out UBSAN's alignment check: ACPICA reads misaligned XSDT entries
+on purpose, and arm64 handles misaligned loads.
 
 The job also boots the debug build with PCI passthrough on the graviton4
 machine, with the `pci-passthrough` cases. In that build Xen registers the
@@ -197,7 +197,8 @@ Each file in `.github/boot/machines` imitates the platform of a Graviton
 generation: its core, as near as QEMU has one, and its sockets, each a NUMA
 node. Every machine has the same four cores and 2G of memory. A boot checks
 that Xen brings up every core, that dom0 gets them all, and the Spectre-BHB
-sequence that Xen picks for the core.
+sequence that Xen picks for the core. With two sockets, it also checks that
+Xen finds both nodes, and that their CPUs do not share a run queue.
 
 Each directory in `.github/boot/cases` holds the cases for one Xen option. A
 case changes the Xen command line, the memory or the emulated machine, may run
@@ -205,15 +206,16 @@ commands in dom0, and checks what Xen does. The boot job's matrix names each
 directory that runs, and one job boots its cases in turn; a directory the
 matrix does not name never runs.
 `dom0-mem-default` covers the size arm64 Xen gives dom0 when `dom0_mem` is not
-set. `pci-passthrough` covers the host bridge that Xen registers from the
-MCFG and the windows it reads for it, and Xen accepting each PCI device that
-dom0 reports. `pci-scan` covers Xen ignoring that option when it boots with
-ACPI. Only the builds with PCI passthrough compile the option, so its cases
-boot the debug one. `spcr-pci-uart` covers Xen hiding its PCI console from
-dom0 behind a read-only port, which drops dom0's writes, with the console's
-register page empty but for the vuart; keeping the console visible when it is
-one of several functions; and hiding it on the root bus, where it has no
-port.
+set. `dom0-mem` covers Xen finding that memory on a host whose first NUMA node
+is too small for dom0's first bank. `pci-passthrough` covers the host bridge
+that Xen registers from the MCFG and the windows it reads for it, and Xen
+accepting each PCI device that dom0 reports. `pci-scan` covers Xen ignoring
+that option when it boots with ACPI. Only the builds with PCI passthrough
+compile the option, so its cases boot the debug one. `spcr-pci-uart` covers
+Xen hiding its PCI console from dom0 behind a read-only port, which drops
+dom0's writes, with the console's register page empty but for the vuart;
+keeping the console visible when it is one of several functions; and hiding it
+on the root bus, where it has no port.
 
 What the boots do not reach:
 
