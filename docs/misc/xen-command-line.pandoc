@@ -3045,6 +3045,9 @@ vwfi to `native` reduces irq latency significantly. It can also lead to
 suboptimal scheduling decisions, but only when the system is
 oversubscribed (i.e., in total there are more vCPUs than pCPUs).
 
+With `trap` and the Credit2 scheduler, Xen only traps WFE while another vcpu
+is waiting for the pcpu.
+
 ### wallclock (x86)
 > `= auto | xen | cmos | efi`
 
