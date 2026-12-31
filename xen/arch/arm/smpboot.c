@@ -47,8 +47,10 @@ integer_param("maxcpus", max_cpus);
 /* CPU logical map: map xen cpuid to an MPIDR */
 register_t __cpu_logical_map[NR_CPUS] = { [0 ... NR_CPUS-1] = MPIDR_INVALID };
 
+#ifndef CONFIG_NUMA
 /* Fake one node for now. See also xen/numa.h */
 nodemask_t __read_mostly node_online_map = { { [0] = 1UL } };
+#endif
 
 /* Xen stack for bringing up the first CPU. */
 static unsigned char __initdata cpu0_boot_stack[STACK_SIZE]
@@ -86,17 +88,21 @@ boolean_param("hmp-unsafe", opt_hmp_unsafe);
 
 static int setup_cpu_sibling_map(int cpu)
 {
+    unsigned int i;
+
     if ( !zalloc_cpumask_var(&per_cpu(cpu_sibling_mask, cpu)) ||
          !zalloc_cpumask_var(&per_cpu(cpu_core_mask, cpu)) )
         return -ENOMEM;
 
     /*
-     * Currently we assume there is no multithread and NUMA, so
-     * a CPU is a sibling with itself, and the all possible CPUs
-     * are supposed to belong to the same socket (NUMA node).
+     * Currently we assume there is no multithread, so a CPU is a sibling
+     * with itself only.
      */
     cpumask_set_cpu(cpu, per_cpu(cpu_sibling_mask, cpu));
-    cpumask_copy(per_cpu(cpu_core_mask, cpu), &cpu_possible_map);
+
+    for_each_possible_cpu ( i )
+        if ( cpu_to_socket(i) == cpu_to_socket(cpu) )
+            cpumask_set_cpu(i, per_cpu(cpu_core_mask, cpu));
 
     return 0;
 }
@@ -312,6 +318,7 @@ smp_prepare_cpus(void)
     if ( rc )
         panic("Unable to allocate CPU sibling/core maps\n");
 
+    numa_add_cpu(0);
 }
 
 /* Boot the current CPU */
@@ -385,6 +392,9 @@ void asmlinkage noreturn start_secondary(void)
 
     /* Run local notifiers */
     notify_cpu_starting(cpuid);
+
+    numa_add_cpu(cpuid);
+
     /*
      * Ensure that previous writes are visible before marking the cpu as
      * online.
@@ -429,6 +439,7 @@ void __cpu_disable(void)
 
     /* It's now safe to remove this processor from the online map */
     cpumask_clear_cpu(cpu, &cpu_online_map);
+    clear_node_cpumask(cpu);
 
     smp_mb();
 

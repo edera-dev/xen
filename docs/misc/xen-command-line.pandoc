@@ -2067,10 +2067,13 @@ This option is ignored in **pv-shim** mode.
 ### nr_irqs (x86)
 > `= <integer>`
 
-### numa (x86)
+### numa
 > `= on | off | fake=<integer> | noacpi`
 
 > Default: `on`
+
+`fake` and `noacpi` are x86 only.  On Arm, the nodes are read from the ACPI
+tables, so a host that boots with a device tree always has a single node.
 
 ### partial-emulation (arm)
 > `= <boolean>`

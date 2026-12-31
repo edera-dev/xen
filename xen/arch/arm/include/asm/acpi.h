@@ -81,6 +81,15 @@ paddr_t acpi_get_table_offset(struct membank tbl_add[], EFI_MEM_RES index);
  */
 unsigned int acpi_get_madt_gicc_length(void);
 
+#ifdef CONFIG_ACPI_NUMA
+extern int8_t acpi_numa;
+
+/* Put a CPU on the node that the SRAT gives for its ACPI processor UID. */
+void acpi_numa_map_cpu(unsigned int cpu, uint32_t uid);
+#else
+static inline void acpi_numa_map_cpu(unsigned int cpu, uint32_t uid) {}
+#endif
+
 #ifdef CONFIG_ACPI
 extern bool acpi_disabled;
 /* Basic configuration for ACPI */

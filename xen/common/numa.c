@@ -14,6 +14,7 @@
 #include <xen/pfn.h>
 #include <xen/sched.h>
 #include <xen/softirq.h>
+#include <xen/vmap.h>
 #endif /* __XEN__ */
 
 static nodemask_t __initdata processor_nodes_parsed;

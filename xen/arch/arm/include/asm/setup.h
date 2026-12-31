@@ -47,6 +47,12 @@ void discard_initial_modules(void);
 void init_pdx(void);
 void setup_mm(void);
 
+#ifdef CONFIG_NUMA
+void numa_init(void);
+#else
+static inline void numa_init(void) {}
+#endif
+
 extern uint32_t hyp_traps_vector[];
 void init_traps(void);
 

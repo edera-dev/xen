@@ -8,7 +8,8 @@ partitions for Dom0, DomUs and Xen itself. Currently only ARM64 is supported.
 Cache coloring realizes per-set cache partitioning in software and is applicable
 to shared LLCs as implemented in Cortex-A53, Cortex-A72 and similar CPUs.
 
-To compile LLC coloring support set ``CONFIG_LLC_COLORING=y``.
+To compile LLC coloring support set ``CONFIG_LLC_COLORING=y``. Such a build has
+no NUMA support.
 
 If needed, change the maximum number of colors with
 ``CONFIG_LLC_COLORS_ORDER=<n>``.
